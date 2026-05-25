@@ -64,6 +64,25 @@ const formatDate = (dateStr) => {
   return `${day}/${month}/${year}`;
 };
 
+const parseCsvAmount = (valStr) => {
+  if (!valStr) return NaN;
+  let clean = valStr.toString().replace('R$', '').replace(/\s/g, '');
+  
+  // Proteção: Se houver um traço (-) no meio do texto, provavelmente é uma data e não um valor monetário.
+  if (clean.substring(1).includes('-')) return NaN;
+
+  if (clean.includes(',') && clean.includes('.')) {
+    if (clean.lastIndexOf(',') > clean.lastIndexOf('.')) {
+      clean = clean.replace(/\./g, '').replace(',', '.');
+    } else {
+      clean = clean.replace(/,/g, '');
+    }
+  } else if (clean.includes(',')) {
+    clean = clean.replace(',', '.');
+  }
+  return parseFloat(clean);
+};
+
 export default function App() {
   // DB States (fetched from local SQLite)
   const [transacoes, setTransacoes] = useState([]);
@@ -91,6 +110,10 @@ export default function App() {
   const [filterAccount, setFilterAccount] = useState('');
   const [filterType, setFilterType] = useState('');
   const [filterFatura, setFilterFatura] = useState('');
+  const [filterMonth, setFilterMonth] = useState(() => {
+    const today = new Date();
+    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+  });
 
   // Form State for Quick Add
   const [rawAmount, setRawAmount] = useState(''); // Stores typed digits e.g. '12350' (R$ 123,50)
@@ -449,14 +472,67 @@ export default function App() {
     // Standard Online Flow directly to SQLite
     try {
       if (isEditing) {
+        const payload = txListToCreate[0];
         const res = await fetch(`${API_BASE}/transacoes/${editingTransaction.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(txListToCreate[0])
+          body: JSON.stringify(payload)
         });
 
         if (!res.ok) throw new Error();
-        showToast('Transação atualizada com sucesso!');
+
+        let updatedFutureCount = 0;
+        const match = editingTransaction.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+        if (match) {
+          const originalBaseDesc = match[1];
+          const currentIdx = parseInt(match[2], 10);
+          const totalIdx = parseInt(match[3], 10);
+          
+          if (currentIdx < totalIdx) {
+             const updateFuture = window.confirm(`Este é um lançamento parcelado. Deseja aplicar as alterações de valor, categoria e conta para as parcelas seguintes (${currentIdx + 1} até ${totalIdx})?`);
+             if (updateFuture) {
+               let newBaseDesc = txDescription;
+               const newMatch = txDescription.match(/^(.*?)\s*\(Parcela \d+\/\d+\)$/);
+               if (newMatch) {
+                 newBaseDesc = newMatch[1];
+               }
+
+               const futureTxs = transacoes.filter(t => {
+                 if (t.id === editingTransaction.id) return false;
+                 const tMatch = t.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+                 if (tMatch) {
+                   const tBase = tMatch[1];
+                   const tIdx = parseInt(tMatch[2], 10);
+                   const tTotal = parseInt(tMatch[3], 10);
+                   // Verify it's part of the same group and is a future installment
+                   return tBase === originalBaseDesc && tTotal === totalIdx && tIdx > currentIdx;
+                 }
+                 return false;
+               });
+
+               await Promise.all(futureTxs.map(t => {
+                 const tMatch = t.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+                 const tIdx = tMatch[2];
+                 const tTotal = tMatch[3];
+                 
+                 const updatedPayload = {
+                   ...payload,
+                   data: t.data,
+                   fatura_mes_ano: t.fatura_mes_ano,
+                   descricao: `${newBaseDesc} (Parcela ${tIdx}/${tTotal})`
+                 };
+                 
+                 return fetch(`${API_BASE}/transacoes/${t.id}`, {
+                   method: 'PUT',
+                   headers: { 'Content-Type': 'application/json' },
+                   body: JSON.stringify(updatedPayload)
+                 });
+               }));
+               updatedFutureCount = futureTxs.length;
+             }
+          }
+        }
+        showToast(updatedFutureCount > 0 ? `Transação e ${updatedFutureCount} parcelas futuras atualizadas!` : 'Transação atualizada com sucesso!');
       } else {
         // Save all installments in parallel
         await Promise.all(txListToCreate.map(item => 
@@ -659,6 +735,32 @@ export default function App() {
       setShowAccountModal(false);
     } catch (err) {
       showToast(isEditing ? 'Erro ao atualizar conta.' : 'Erro ao cadastrar conta.');
+    }
+  };
+
+  const handleAddCategory = async () => {
+    const nome = window.prompt('Digite o nome da nova categoria:');
+    if (!nome || !nome.trim()) return;
+    
+    // Gerar uma cor aleatória bonita
+    const randomColor = '#' + Math.floor(Math.random()*16777215).toString(16).padStart(6, '0');
+    
+    try {
+      const res = await fetch(`${API_BASE}/categorias`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nome: nome.trim(),
+          icone: 'HelpCircle',
+          cor: randomColor,
+          keywords: ''
+        })
+      });
+      if (!res.ok) throw new Error();
+      showToast(`Categoria "${nome}" criada com sucesso!`);
+      fetchDashboardData();
+    } catch (err) {
+      showToast('Erro ao criar nova categoria.');
     }
   };
 
@@ -1061,18 +1163,22 @@ export default function App() {
 
     parsedCsvRows.forEach(row => {
       const valStr = row[mappings.valor];
-      if (!valStr) return;
-      const val = parseFloat(valStr.replace('R$', '').replace(/\s/g, '').replace(',', '.'));
-      if (isNaN(val)) return;
-      const type = row[mappings.tipo]?.toLowerCase() || (val < 0 ? 'despesa' : 'receita');
-      const absVal = Math.abs(val);
+      const rawVal = parseCsvAmount(valStr);
+      if (isNaN(rawVal)) return;
+      
+      const typeStr = row[mappings.tipo]?.toLowerCase();
+      const type = (typeStr && typeStr.includes('despesa')) ? 'despesa' :
+                   (typeStr && typeStr.includes('receita')) ? 'receita' :
+                   (rawVal < 0 ? 'despesa' : 'receita');
+                   
+      const absVal = Math.abs(rawVal);
 
-      if (type === 'receita' || val > 0) totalReceitas += absVal;
+      if (type === 'receita') totalReceitas += absVal;
       else totalDespesas += absVal;
     });
 
     const calculatedBalance = totalReceitas - totalDespesas;
-    const expected = parseFloat(expectedBalance.replace(/\s/g, '').replace(',', '.'));
+    const expected = parseCsvAmount(expectedBalance);
     const diff = !isNaN(expected) ? calculatedBalance - expected : 0;
     const isValid = !isNaN(expected) && Math.abs(diff) < 0.01;
 
@@ -1087,12 +1193,14 @@ export default function App() {
       let count = 0;
       for (const row of parsedCsvRows) {
         const valStr = row[mappings.valor];
-        if (!valStr) continue;
-        const rawVal = parseFloat(valStr.replace('R$', '').replace(/\s/g, '').replace(',', '.'));
+        const rawVal = parseCsvAmount(valStr);
         if (isNaN(rawVal)) continue;
 
         const val = Math.abs(rawVal);
-        const type = row[mappings.tipo]?.toLowerCase() || (rawVal < 0 ? 'despesa' : 'receita');
+        const typeStr = row[mappings.tipo]?.toLowerCase();
+        const type = (typeStr && typeStr.includes('despesa')) ? 'despesa' :
+                     (typeStr && typeStr.includes('receita')) ? 'receita' :
+                     (rawVal < 0 ? 'despesa' : 'receita');
         const desc = row[mappings.descricao] || 'Importação Planilha';
         const date = row[mappings.data] || new Date().toISOString().split('T')[0];
 
@@ -1103,15 +1211,15 @@ export default function App() {
         const isCard = acc ? acc.tipo === 'cartao_credito' : false;
         let faturaRef = null;
 
-        if (isCard) {
-          if (mappings.fatura_referencia !== -1 && row[mappings.fatura_referencia]) {
-            const cellVal = row[mappings.fatura_referencia].trim();
-            if (cellVal.match(/^\d{4}-\d{2}/)) {
-              faturaRef = cellVal.substring(0, 7);
-            } else {
-              faturaRef = cellVal;
-            }
-          } else if (csvFaturaGlobal) {
+        if (mappings.fatura_referencia !== -1 && row[mappings.fatura_referencia]) {
+          const cellVal = row[mappings.fatura_referencia].trim();
+          if (cellVal.match(/^\d{4}-\d{2}/)) {
+            faturaRef = cellVal.substring(0, 7);
+          } else {
+            faturaRef = cellVal;
+          }
+        } else if (isCard) {
+          if (csvFaturaGlobal) {
             faturaRef = csvFaturaGlobal;
           } else if (date) {
             faturaRef = date.substring(0, 7);
@@ -1245,10 +1353,13 @@ export default function App() {
         const matchesAccount = filterAccount ? t.conta_id === parseInt(filterAccount) : true;
         const matchesType = filterType ? t.tipo === filterType : true;
         const matchesFatura = filterFatura ? t.fatura_mes_ano === filterFatura : true;
-        return matchesSearch && matchesCategory && matchesAccount && matchesType && matchesFatura;
+        const matchesMonth = filterMonth 
+          ? (t.fatura_mes_ano === filterMonth || (!t.fatura_mes_ano && t.data && t.data.startsWith(filterMonth))) 
+          : true;
+        return matchesSearch && matchesCategory && matchesAccount && matchesType && matchesFatura && matchesMonth;
       })
       .sort((a, b) => b.data.localeCompare(a.data) || b.id - a.id);
-  }, [transacoes, searchTerm, filterCategory, filterAccount, filterType, filterFatura]);
+  }, [transacoes, searchTerm, filterCategory, filterAccount, filterType, filterFatura, filterMonth]);
 
   const categoryExpenses = useMemo(() => {
     const map = {};
@@ -1258,16 +1369,20 @@ export default function App() {
 
     transacoes.forEach(t => {
       if (t.tipo === 'despesa') {
-        const catId = t.categoria_id || 8;
-        if (map[catId]) {
-          map[catId].valor += t.valor;
-        } else {
-          map[catId] = { nome: 'Geral', valor: t.valor, cor: '#A6A7AB' };
+        // Verificar se pertence ao ano selecionado no grid do Dashboard
+        const anoRef = t.fatura_mes_ano ? t.fatura_mes_ano.substring(0, 4) : (t.data ? t.data.substring(0, 4) : null);
+        if (anoRef === selectedGridYear.toString()) {
+          const catId = t.categoria_id || 8;
+          if (map[catId]) {
+            map[catId].valor += t.valor;
+          } else {
+            map[catId] = { nome: 'Geral', valor: t.valor, cor: '#A6A7AB' };
+          }
         }
       }
     });
     return Object.values(map).filter(item => item.valor > 0);
-  }, [transacoes, categorias]);
+  }, [transacoes, categorias, selectedGridYear]);
 
   const getCategoryColor = (catId) => {
     const cat = categorias.find(c => c.id === catId);
@@ -1834,6 +1949,14 @@ export default function App() {
                   <option value="receita">Receitas</option>
                   <option value="despesa">Despesas</option>
                 </select>
+
+                <input 
+                  type="month" 
+                  className="select-control filter-select" 
+                  value={filterMonth} 
+                  onChange={e => setFilterMonth(e.target.value)}
+                  style={{ colorScheme: 'dark' }}
+                />
 
                 {uniqueFaturas.length > 0 && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -2962,7 +3085,12 @@ export default function App() {
                 )}
 
                 <div className="form-group">
-                  <label className="form-label">Categoria (Opcional)</label>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <label className="form-label">Categoria (Opcional)</label>
+                    <button type="button" onClick={handleAddCategory} style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}>
+                      + Nova Categoria
+                    </button>
+                  </div>
                   <div className="selector-grid">
                     {categorias.map(c => {
                       const Icon = IconMap[c.icone] || HelpCircle;

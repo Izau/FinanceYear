@@ -639,6 +639,20 @@ app.delete('/api/emprestimos/:id', async (req, res) => {
 });
 
 // 6. Reset Database
+app.post('/api/categorias', async (req, res) => {
+  const { nome, icone, cor, keywords } = req.body;
+  if (!nome) return res.status(400).json({ error: 'Nome obrigatório' });
+  try {
+    const result = await dbRun(
+      'INSERT INTO categorias (nome, icone, cor, keywords) VALUES (?, ?, ?, ?)',
+      [nome, icone || 'HelpCircle', cor || '#adb5bd', keywords || '']
+    );
+    res.status(201).json({ id: result.lastID });
+  } catch (err) {
+    res.status(500).json({ error: 'Erro ao criar categoria' });
+  }
+});
+
 app.post('/api/reset', async (req, res) => {
   try {
     await dbRun('DROP TABLE IF EXISTS transacoes');
