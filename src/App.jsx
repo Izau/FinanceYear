@@ -721,6 +721,23 @@ export default function App() {
     }
   };
 
+  const handleDeleteAccount = async (accountId, accountName) => {
+    if (confirm(`Atenção: Você tem certeza que deseja EXCLUIR DEFINITIVAMENTE a conta "${accountName}" e todos os seus lançamentos? Esta ação não pode ser desfeita.`)) {
+      try {
+        const res = await fetch(`${API_BASE}/contas/${accountId}`, {
+          method: 'DELETE'
+        });
+
+        if (!res.ok) throw new Error();
+        showToast(`Conta "${accountName}" excluída com sucesso!`);
+        fetchDashboardData();
+        triggerSyncSim();
+      } catch (err) {
+        showToast('Erro ao excluir conta.');
+      }
+    }
+  };
+
   // Settle loan
   const settleLoan = async (loanId) => {
     try {
@@ -1960,7 +1977,10 @@ export default function App() {
                           <button onClick={() => handleStartEditAccount(c)} className="close-btn" style={{ color: 'var(--text-secondary)' }} title="Editar Conta">
                             <Pencil size={12} />
                           </button>
-                          <button onClick={() => handleClearAccountTransactions(c.id, c.nome)} className="close-btn" style={{ color: 'var(--danger)', opacity: 0.7 }} title="Limpar Lançamentos desta Conta">
+                          <button onClick={() => handleClearAccountTransactions(c.id, c.nome)} className="close-btn" style={{ color: 'var(--text-secondary)', opacity: 0.7 }} title="Limpar Lançamentos desta Conta">
+                            <RefreshCw size={12} />
+                          </button>
+                          <button onClick={() => handleDeleteAccount(c.id, c.nome)} className="close-btn" style={{ color: 'var(--danger)', opacity: 0.7 }} title="Excluir Conta Permanentemente">
                             <Trash2 size={12} />
                           </button>
                           <span className="tx-date">Conta Ativa</span>
@@ -1996,7 +2016,10 @@ export default function App() {
                             <button onClick={() => handleStartEditAccount(c)} className="close-btn" style={{ color: 'var(--text-secondary)' }} title="Editar Cartão">
                               <Pencil size={12} />
                             </button>
-                            <button onClick={() => handleClearAccountTransactions(c.id, c.nome)} className="close-btn" style={{ color: 'var(--danger)', opacity: 0.7 }} title="Limpar Lançamentos deste Cartão">
+                            <button onClick={() => handleClearAccountTransactions(c.id, c.nome)} className="close-btn" style={{ color: 'var(--text-secondary)', opacity: 0.7 }} title="Limpar Lançamentos deste Cartão">
+                              <RefreshCw size={12} />
+                            </button>
+                            <button onClick={() => handleDeleteAccount(c.id, c.nome)} className="close-btn" style={{ color: 'var(--danger)', opacity: 0.7 }} title="Excluir Cartão Permanentemente">
                               <Trash2 size={12} />
                             </button>
                             <span className="tx-date">Crédito</span>

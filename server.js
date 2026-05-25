@@ -823,6 +823,45 @@ app.delete('/api/contas/:id/transacoes', async (req, res) => {
   });
 });
 
+// 10. Delete Account completely
+app.delete('/api/contas/:id', async (req, res) => {
+  const { id } = req.params;
+
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.serialize(() => {
+        db.run('BEGIN TRANSACTION');
+
+        db.run('DELETE FROM transacoes WHERE conta_id = ?', [id], (err) => {
+          if (err) {
+            db.run('ROLLBACK');
+            res.status(500).json({ error: err.message });
+            return resolve();
+          }
+
+          db.run('DELETE FROM contas WHERE id = ?', [id], (deleteErr) => {
+            if (deleteErr) {
+              db.run('ROLLBACK');
+              res.status(500).json({ error: deleteErr.message });
+              return resolve();
+            }
+
+            db.run('COMMIT', (commitErr) => {
+              if (commitErr) {
+                db.run('ROLLBACK');
+                res.status(500).json({ error: commitErr.message });
+              } else {
+                res.json({ message: 'Account and its transactions deleted successfully' });
+              }
+              resolve();
+            });
+          });
+        });
+      });
+    });
+  });
+});
+
 // Start Server
 app.listen(PORT, () => {
   console.log(`SQLite API Server running at http://localhost:${PORT}`);
