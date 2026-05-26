@@ -10,6 +10,12 @@ const PORT = 3001;
 app.use(cors());
 app.use(express.json());
 
+// Request logger middleware
+app.use((req, res, next) => {
+  console.log(`${new Date().toISOString()} - ${req.method} ${req.url}`);
+  next();
+});
+
 // Initialize SQLite database
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -84,7 +90,8 @@ async function initializeDatabase() {
         tipo TEXT NOT NULL,
         saldo REAL NOT NULL,
         limite REAL NOT NULL,
-        cor TEXT NOT NULL
+        cor TEXT NOT NULL,
+        dia_fechamento INTEGER DEFAULT 15
       )
     `);
 
@@ -99,6 +106,7 @@ async function initializeDatabase() {
         conta_id INTEGER,
         tag TEXT,
         fatura_mes_ano TEXT,
+        paga INTEGER DEFAULT 1,
         FOREIGN KEY (categoria_id) REFERENCES categorias(id),
         FOREIGN KEY (conta_id) REFERENCES contas(id)
       )
@@ -107,6 +115,20 @@ async function initializeDatabase() {
     try {
       await dbRun('ALTER TABLE transacoes ADD COLUMN fatura_mes_ano TEXT');
       console.log('Added fatura_mes_ano column to transacoes table.');
+    } catch (e) {
+      // Column already exists, ignore
+    }
+
+    try {
+      await dbRun('ALTER TABLE transacoes ADD COLUMN paga INTEGER DEFAULT 1');
+      console.log('Added paga column to transacoes table.');
+    } catch (e) {
+      // Column already exists, ignore
+    }
+
+    try {
+      await dbRun('ALTER TABLE contas ADD COLUMN dia_fechamento INTEGER DEFAULT 15');
+      console.log('Added dia_fechamento column to contas table.');
     } catch (e) {
       // Column already exists, ignore
     }
@@ -173,7 +195,8 @@ async function initializeDatabase() {
       const accounts = [
         ['Nubank (Crédito)', 'cartao_credito', 0.00, 5000.00, '#820ad1'],
         ['PicPay (Crédito)', 'cartao_credito', 0.00, 2000.00, '#21c25e'],
-        ['Mercado Pago', 'conta_corrente', 0.00, 0.00, '#009ee3'],
+        ['Mercado Pago (Crédito)', 'cartao_credito', 0.00, 5000.00, '#009ee3'],
+        ['Mercado Pago (Conta)', 'conta_corrente', 0.00, 0.00, '#009ee3'],
         ['C6 Bank (Crédito)', 'cartao_credito', 0.00, 3000.00, '#000000'],
         ['Rico (Crédito)', 'cartao_credito', 0.00, 4000.00, '#f7931e'],
         ['Carrefour (Crédito)', 'cartao_credito', 0.00, 2000.00, '#005ca9'],
@@ -223,11 +246,14 @@ app.get('/api/dashboard', async (req, res) => {
 
 // 2. Add Transaction
 app.post('/api/transacoes', async (req, res) => {
-  const { valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano } = req.body;
+  const { valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano, paga } = req.body;
 
   if (!valor || !tipo || !conta_id) {
     return res.status(400).json({ error: 'Fields valor, tipo and conta_id are required' });
   }
+
+  // Intelligent default: if paga is not provided, default to 0 for credit card bills, 1 for immediately paid items
+  const resolvedPaga = paga !== undefined ? parseInt(paga) : (fatura_mes_ano ? 0 : 1);
 
   queueWrite(() => {
     return new Promise((resolve) => {
@@ -235,8 +261,8 @@ app.post('/api/transacoes', async (req, res) => {
         db.run('BEGIN TRANSACTION');
 
         db.run(
-          'INSERT INTO transacoes (valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-          [valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano || null],
+          'INSERT INTO transacoes (valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano, paga) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano || null, resolvedPaga],
           function (err) {
             if (err) {
               db.run('ROLLBACK');
@@ -275,14 +301,14 @@ app.post('/api/transacoes', async (req, res) => {
   });
 });
 
-// 3. Delete Transaction
+// 3. Delete Transaction (with balance reversal and cascading loan update)
 app.delete('/api/transacoes/:id', async (req, res) => {
   const { id } = req.params;
 
   queueWrite(() => {
     return new Promise((resolve) => {
       db.serialize(() => {
-        db.get('SELECT valor, tipo, conta_id FROM transacoes WHERE id = ?', [id], (err, tx) => {
+        db.get('SELECT valor, tipo, conta_id, descricao FROM transacoes WHERE id = ?', [id], (err, tx) => {
           if (err) {
             res.status(500).json({ error: err.message });
             return resolve();
@@ -301,7 +327,7 @@ app.delete('/api/transacoes/:id', async (req, res) => {
               return resolve();
             }
 
-            // Reverse the balance impact
+            // Reverse the balance impact on the account
             const change = tx.tipo === 'receita' ? -tx.valor : tx.valor;
 
             db.run(
@@ -314,15 +340,50 @@ app.delete('/api/transacoes/:id', async (req, res) => {
                   return resolve();
                 }
 
-                db.run('COMMIT', (commitErr) => {
-                  if (commitErr) {
-                    db.run('ROLLBACK');
-                    res.status(500).json({ error: commitErr.message });
-                  } else {
-                    res.json({ message: 'Transaction deleted and balance reversed' });
+                // Check if this transaction was a loan installment payment/receipt
+                let loanName = null;
+                let isInstallment = false;
+                if (tx.descricao && tx.descricao.includes('Empréstimo: ')) {
+                  const idx = tx.descricao.indexOf('Empréstimo: ');
+                  loanName = tx.descricao.substring(idx + 'Empréstimo: '.length).trim();
+                  if (tx.descricao.includes('Pagamento') || tx.descricao.includes('Recebimento') || tx.descricao.includes('Parcela')) {
+                    isInstallment = true;
                   }
-                  resolve();
-                });
+                }
+
+                if (loanName && isInstallment) {
+                  // If it's a paid installment, add its value back to the loan's remaining balance
+                  db.run(
+                    "UPDATE emprestimos SET valor = valor + ?, status = 'pendente' WHERE nome = ?",
+                    [tx.valor, loanName],
+                    (loanErr) => {
+                      if (loanErr) {
+                        db.run('ROLLBACK');
+                        res.status(500).json({ error: loanErr.message });
+                        return resolve();
+                      }
+                      db.run('COMMIT', (commitErr) => {
+                        if (commitErr) {
+                          db.run('ROLLBACK');
+                          res.status(500).json({ error: commitErr.message });
+                        } else {
+                          res.json({ message: 'Transação excluída, saldo estornado e saldo do empréstimo restaurado!' });
+                        }
+                        resolve();
+                      });
+                    }
+                  );
+                } else {
+                  db.run('COMMIT', (commitErr) => {
+                    if (commitErr) {
+                      db.run('ROLLBACK');
+                      res.status(500).json({ error: commitErr.message });
+                    } else {
+                      res.json({ message: 'Transaction deleted and balance reversed' });
+                    }
+                    resolve();
+                  });
+                }
               }
             );
           });
@@ -335,7 +396,7 @@ app.delete('/api/transacoes/:id', async (req, res) => {
 // 4. Update Transaction
 app.put('/api/transacoes/:id', async (req, res) => {
   const { id } = req.params;
-  const { valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano } = req.body;
+  const { valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano, paga } = req.body;
 
   if (!valor || !tipo || !conta_id) {
     return res.status(400).json({ error: 'Fields valor, tipo and conta_id are required' });
@@ -376,9 +437,10 @@ app.put('/api/transacoes/:id', async (req, res) => {
               }
 
               // 4. Update transaction row
+              const resolvedPaga = paga !== undefined ? parseInt(paga) : (fatura_mes_ano ? 0 : 1);
               db.run(
-                'UPDATE transacoes SET valor = ?, tipo = ?, data = ?, categoria_id = ?, descricao = ?, conta_id = ?, tag = ?, fatura_mes_ano = ? WHERE id = ?',
-                [valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano || null, id],
+                'UPDATE transacoes SET valor = ?, tipo = ?, data = ?, categoria_id = ?, descricao = ?, conta_id = ?, tag = ?, fatura_mes_ano = ?, paga = ? WHERE id = ?',
+                [valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano || null, resolvedPaga, id],
                 (updateErr) => {
                   if (updateErr) {
                     db.run('ROLLBACK');
@@ -401,6 +463,58 @@ app.put('/api/transacoes/:id', async (req, res) => {
           });
         });
       });
+    });
+  });
+});
+
+// 3.1. Toggle Transaction Paid Status
+app.post('/api/transacoes/:id/toggle-paga', async (req, res) => {
+  const { id } = req.params;
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.get('SELECT paga FROM transacoes WHERE id = ?', [id], (err, row) => {
+        if (err) {
+          res.status(500).json({ error: err.message });
+          return resolve();
+        }
+        if (!row) {
+          res.status(404).json({ error: 'Transaction not found' });
+          return resolve();
+        }
+        const newPaga = row.paga === 1 ? 0 : 1;
+        db.run('UPDATE transacoes SET paga = ? WHERE id = ?', [newPaga, id], (updateErr) => {
+          if (updateErr) {
+            res.status(500).json({ error: updateErr.message });
+          } else {
+            res.json({ message: 'Transaction paid status toggled successfully', paga: newPaga });
+          }
+          resolve();
+        });
+      });
+    });
+  });
+});
+
+// 3.2. Mark Card Invoice as Paid
+app.post('/api/transacoes/fatura/pagar', async (req, res) => {
+  const { conta_id, fatura_mes_ano } = req.body;
+  if (!conta_id || !fatura_mes_ano) {
+    return res.status(400).json({ error: 'conta_id and fatura_mes_ano are required' });
+  }
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.run(
+        'UPDATE transacoes SET paga = 1 WHERE conta_id = ? AND fatura_mes_ano = ?',
+        [parseInt(conta_id), fatura_mes_ano],
+        function (err) {
+          if (err) {
+            res.status(500).json({ error: err.message });
+          } else {
+            res.json({ message: 'Invoice transactions marked as paid successfully', updatedRows: this.changes });
+          }
+          resolve();
+        }
+      );
     });
   });
 });
@@ -620,19 +734,85 @@ app.post('/api/emprestimos/:id/parcela', async (req, res) => {
   });
 });
 
-// 5.6. Delete Loan
+// 5.6. Delete Loan with transaction cleanup and balance reversal
 app.delete('/api/emprestimos/:id', async (req, res) => {
   const { id } = req.params;
 
   queueWrite(() => {
     return new Promise((resolve) => {
-      db.run('DELETE FROM emprestimos WHERE id = ?', [id], (err) => {
+      // 1. Fetch loan first to get its name
+      db.get('SELECT * FROM emprestimos WHERE id = ?', [id], (err, loan) => {
         if (err) {
           res.status(500).json({ error: err.message });
-        } else {
-          res.json({ message: 'Empréstimo excluído com sucesso!' });
+          return resolve();
         }
-        resolve();
+
+        if (!loan) {
+          res.status(404).json({ error: 'Empréstimo não encontrado' });
+          return resolve();
+        }
+
+        // 2. Find any transactions containing the loan name in their description
+        db.all(
+          "SELECT id, valor, tipo, conta_id FROM transacoes WHERE (descricao LIKE ? OR descricao LIKE ?) AND conta_id IS NOT NULL",
+          [`%Empréstimo: ${loan.nome}%`, `%${loan.nome}%`],
+          (txErr, txs) => {
+            if (txErr) {
+              res.status(500).json({ error: txErr.message });
+              return resolve();
+            }
+
+            db.serialize(() => {
+              db.run('BEGIN TRANSACTION');
+
+              try {
+                // Revert account balances
+                const balanceUpdates = {};
+                txs.forEach(tx => {
+                  // Reversal change: if it was a receipt (receita), subtract it. If it was an expense (despesa), add it.
+                  const change = tx.tipo === 'receita' ? -parseFloat(tx.valor) : parseFloat(tx.valor);
+                  balanceUpdates[tx.conta_id] = (balanceUpdates[tx.conta_id] || 0) + change;
+                });
+
+                // Apply updates to accounts
+                for (const [contaId, change] of Object.entries(balanceUpdates)) {
+                  db.run('UPDATE contas SET saldo = saldo + ? WHERE id = ?', [change, parseInt(contaId)]);
+                }
+
+                // Delete related transactions
+                if (txs.length > 0) {
+                  const txIds = txs.map(t => t.id);
+                  const placeholders = txIds.map(() => '?').join(',');
+                  db.run(`DELETE FROM transacoes WHERE id IN (${placeholders})`, txIds);
+                }
+
+                // Delete loan
+                db.run('DELETE FROM emprestimos WHERE id = ?', [id], (deleteErr) => {
+                  if (deleteErr) {
+                    db.run('ROLLBACK');
+                    res.status(500).json({ error: deleteErr.message });
+                    resolve();
+                  } else {
+                    db.run('COMMIT', (commitErr) => {
+                      if (commitErr) {
+                        db.run('ROLLBACK');
+                        res.status(500).json({ error: commitErr.message });
+                      } else {
+                        res.json({ message: 'Empréstimo e transações vinculadas excluídos com sucesso!' });
+                      }
+                      resolve();
+                    });
+                  }
+                });
+
+              } catch (transactionErr) {
+                db.run('ROLLBACK');
+                res.status(500).json({ error: transactionErr.message });
+                resolve();
+              }
+            });
+          }
+        );
       });
     });
   });
@@ -655,21 +835,24 @@ app.post('/api/categorias', async (req, res) => {
 
 app.post('/api/reset', async (req, res) => {
   try {
-    await dbRun('DROP TABLE IF EXISTS transacoes');
-    await dbRun('DROP TABLE IF EXISTS contas');
-    await dbRun('DROP TABLE IF EXISTS categorias');
-    await dbRun('DROP TABLE IF EXISTS emprestimos');
+    // 1. Delete all transactions
+    await dbRun('DELETE FROM transacoes');
     
-    await initializeDatabase();
-    res.json({ message: 'Database reset to initial defaults successfully' });
+    // 2. Delete all loans
+    await dbRun('DELETE FROM emprestimos');
+    
+    // 3. Zero out balances for all accounts/cards, preserving limits and metadata
+    await dbRun('UPDATE contas SET saldo = 0.0');
+    
+    res.json({ message: 'Todos os lançamentos e empréstimos foram limpos, e os saldos das contas foram zerados com sucesso!' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Erro ao resetar os dados transacionais: ' + err.message });
   }
 });
 
 // 7. Add Account/Card
 app.post('/api/contas', async (req, res) => {
-  const { nome, tipo, saldo, limite, cor } = req.body;
+  const { nome, tipo, saldo, limite, cor, dia_fechamento } = req.body;
 
   if (!nome || !tipo) {
     return res.status(400).json({ error: 'Nome and tipo are required' });
@@ -677,8 +860,8 @@ app.post('/api/contas', async (req, res) => {
 
   try {
     const result = await dbRun(
-      'INSERT INTO contas (nome, tipo, saldo, limite, cor) VALUES (?, ?, ?, ?, ?)',
-      [nome, tipo, parseFloat(saldo) || 0.0, parseFloat(limite) || 0.0, cor || '#ffffff']
+      'INSERT INTO contas (nome, tipo, saldo, limite, cor, dia_fechamento) VALUES (?, ?, ?, ?, ?, ?)',
+      [nome, tipo, parseFloat(saldo) || 0.0, parseFloat(limite) || 0.0, cor || '#ffffff', parseInt(dia_fechamento) || 15]
     );
     res.json({ id: result.lastID, message: 'Account added successfully' });
   } catch (err) {
@@ -689,7 +872,7 @@ app.post('/api/contas', async (req, res) => {
 // 8. Update Account/Card
 app.put('/api/contas/:id', async (req, res) => {
   const { id } = req.params;
-  const { nome, tipo, saldo, limite, cor } = req.body;
+  const { nome, tipo, saldo, limite, cor, dia_fechamento } = req.body;
 
   if (!nome || !tipo) {
     return res.status(400).json({ error: 'Nome and tipo are required' });
@@ -697,8 +880,8 @@ app.put('/api/contas/:id', async (req, res) => {
 
   try {
     await dbRun(
-      'UPDATE contas SET nome = ?, tipo = ?, saldo = ?, limite = ?, cor = ? WHERE id = ?',
-      [nome, tipo, parseFloat(saldo) || 0.0, parseFloat(limite) || 0.0, cor || '#ffffff', id]
+      'UPDATE contas SET nome = ?, tipo = ?, saldo = ?, limite = ?, cor = ?, dia_fechamento = ? WHERE id = ?',
+      [nome, tipo, parseFloat(saldo) || 0.0, parseFloat(limite) || 0.0, cor || '#ffffff', parseInt(dia_fechamento) || 15, id]
     );
     res.json({ message: 'Account updated successfully' });
   } catch (err) {

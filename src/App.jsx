@@ -186,14 +186,39 @@ export default function App() {
   const [accBalance, setAccBalance] = useState('');
   const [accLimit, setAccLimit] = useState('');
   const [accColor, setAccColor] = useState('#820ad1');
+  const [accDiaFechamento, setAccDiaFechamento] = useState('15');
   const [editingAccount, setEditingAccount] = useState(null);
   const [editingTransaction, setEditingTransaction] = useState(null);
+  const [showNewCategoryInput, setShowNewCategoryInput] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+
+  // Bulk Edit State
+  const [selectedTransactions, setSelectedTransactions] = useState([]);
+  const [bulkEditCategoryId, setBulkEditCategoryId] = useState('');
+
+  // Custom Confirmation Modal State
+  const [confirmModal, setConfirmModal] = useState({
+    show: false,
+    title: '',
+    message: '',
+    onConfirm: null
+  });
+
+  const showConfirm = (title, message, onConfirm) => {
+    setConfirmModal({
+      show: true,
+      title,
+      message,
+      onConfirm
+    });
+  };
 
   // CSV Importer State
   const [csvText, setCsvText] = useState('');
   const [parsedCsvRows, setParsedCsvRows] = useState([]);
   const [expectedBalance, setExpectedBalance] = useState('');
   const [csvHeaders, setCsvHeaders] = useState([]);
+  const [csvTargetAccountId, setCsvTargetAccountId] = useState('');
   const [mappings, setMappings] = useState({
     valor: 0,
     tipo: 1,
@@ -381,7 +406,8 @@ export default function App() {
     }
 
     const isEditing = !!editingTransaction;
-    const shouldParcel = isInstallment && !isEditing;
+    const isEditingExistingInstallment = isEditing && !!editingTransaction.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+    const shouldParcel = isInstallment && !isEditingExistingInstallment;
 
     // 1. Prepare transactions list
     const txListToCreate = [];
@@ -437,7 +463,7 @@ export default function App() {
     // OFFLINE FIRST SIMULATION FLOW
     if (simulateOffline) {
       if (isEditing) {
-        showToast('A edição requer conexão ativa com o servidor.');
+        showToast('A edição requer conexão activa com o servidor.');
         return;
       }
 
@@ -472,67 +498,93 @@ export default function App() {
     // Standard Online Flow directly to SQLite
     try {
       if (isEditing) {
-        const payload = txListToCreate[0];
-        const res = await fetch(`${API_BASE}/transacoes/${editingTransaction.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
+        if (isInstallment && !isEditingExistingInstallment) {
+          // Converting single transaction to installment split
+          const firstInstallment = txListToCreate[0];
+          const res = await fetch(`${API_BASE}/transacoes/${editingTransaction.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(firstInstallment)
+          });
 
-        if (!res.ok) throw new Error();
+          if (!res.ok) throw new Error();
 
-        let updatedFutureCount = 0;
-        const match = editingTransaction.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
-        if (match) {
-          const originalBaseDesc = match[1];
-          const currentIdx = parseInt(match[2], 10);
-          const totalIdx = parseInt(match[3], 10);
-          
-          if (currentIdx < totalIdx) {
-             const updateFuture = window.confirm(`Este é um lançamento parcelado. Deseja aplicar as alterações de valor, categoria e conta para as parcelas seguintes (${currentIdx + 1} até ${totalIdx})?`);
-             if (updateFuture) {
-               let newBaseDesc = txDescription;
-               const newMatch = txDescription.match(/^(.*?)\s*\(Parcela \d+\/\d+\)$/);
-               if (newMatch) {
-                 newBaseDesc = newMatch[1];
-               }
+          // Create remaining installments
+          const remaining = txListToCreate.slice(1);
+          await Promise.all(remaining.map(item => 
+            fetch(`${API_BASE}/transacoes`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(item)
+            })
+          ));
 
-               const futureTxs = transacoes.filter(t => {
-                 if (t.id === editingTransaction.id) return false;
-                 const tMatch = t.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
-                 if (tMatch) {
-                   const tBase = tMatch[1];
-                   const tIdx = parseInt(tMatch[2], 10);
-                   const tTotal = parseInt(tMatch[3], 10);
-                   // Verify it's part of the same group and is a future installment
-                   return tBase === originalBaseDesc && tTotal === totalIdx && tIdx > currentIdx;
+          showToast(`Lançamento original parcelado em ${txListToCreate.length}x com sucesso!`);
+        } else {
+          // Update transaction
+          const payload = txListToCreate[0];
+          const res = await fetch(`${API_BASE}/transacoes/${editingTransaction.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+
+          if (!res.ok) throw new Error();
+
+          let updatedFutureCount = 0;
+          const match = editingTransaction.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+          if (match) {
+            const originalBaseDesc = match[1];
+            const currentIdx = parseInt(match[2], 10);
+            const totalIdx = parseInt(match[3], 10);
+            
+            if (currentIdx < totalIdx) {
+               const updateFuture = window.confirm(`Este é um lançamento parcelado. Deseja aplicar as alterações de valor, categoria e conta para as parcelas seguintes (${currentIdx + 1} até ${totalIdx})?`);
+               if (updateFuture) {
+                 let newBaseDesc = txDescription;
+                 const newMatch = txDescription.match(/^(.*?)\s*\(Parcela \d+\/\d+\)$/);
+                 if (newMatch) {
+                   newBaseDesc = newMatch[1];
                  }
-                 return false;
-               });
 
-               await Promise.all(futureTxs.map(t => {
-                 const tMatch = t.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
-                 const tIdx = tMatch[2];
-                 const tTotal = tMatch[3];
-                 
-                 const updatedPayload = {
-                   ...payload,
-                   data: t.data,
-                   fatura_mes_ano: t.fatura_mes_ano,
-                   descricao: `${newBaseDesc} (Parcela ${tIdx}/${tTotal})`
-                 };
-                 
-                 return fetch(`${API_BASE}/transacoes/${t.id}`, {
-                   method: 'PUT',
-                   headers: { 'Content-Type': 'application/json' },
-                   body: JSON.stringify(updatedPayload)
+                 const futureTxs = transacoes.filter(t => {
+                   if (t.id === editingTransaction.id) return false;
+                   const tMatch = t.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+                   if (tMatch) {
+                     const tBase = tMatch[1];
+                     const tIdx = parseInt(tMatch[2], 10);
+                     const tTotal = parseInt(tMatch[3], 10);
+                     // Verify it's part of the same group and is a future installment
+                     return tBase === originalBaseDesc && tTotal === totalIdx && tIdx > currentIdx;
+                   }
+                   return false;
                  });
-               }));
-               updatedFutureCount = futureTxs.length;
-             }
+
+                 await Promise.all(futureTxs.map(t => {
+                   const tMatch = t.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+                   const tIdx = tMatch[2];
+                   const tTotal = tMatch[3];
+                   
+                   const updatedPayload = {
+                     ...payload,
+                     valor: payload.valor, // Enforce updated installment amount
+                     data: t.data,
+                     fatura_mes_ano: t.fatura_mes_ano,
+                     descricao: `${newBaseDesc} (Parcela ${tIdx}/${tTotal})`
+                   };
+                   
+                   return fetch(`${API_BASE}/transacoes/${t.id}`, {
+                     method: 'PUT',
+                     headers: { 'Content-Type': 'application/json' },
+                     body: JSON.stringify(updatedPayload)
+                   });
+                 }));
+                 updatedFutureCount = futureTxs.length;
+               }
+            }
           }
+          showToast(updatedFutureCount > 0 ? `Transação e ${updatedFutureCount} parcelas futuras atualizadas!` : 'Transação atualizada com sucesso!');
         }
-        showToast(updatedFutureCount > 0 ? `Transação e ${updatedFutureCount} parcelas futuras atualizadas!` : 'Transação atualizada com sucesso!');
       } else {
         // Save all installments in parallel
         await Promise.all(txListToCreate.map(item => 
@@ -709,7 +761,8 @@ export default function App() {
       tipo: accType,
       saldo: accType === 'cartao_credito' ? 0.0 : (parseFloat(accBalance) || 0.0),
       limite: accType === 'cartao_credito' ? (parseFloat(accLimit) || 0.0) : 0.0,
-      cor: accColor
+      cor: accColor,
+      dia_fechamento: accType === 'cartao_credito' ? parseInt(accDiaFechamento) || 15 : null
     };
 
     try {
@@ -731,6 +784,7 @@ export default function App() {
       setAccBalance('');
       setAccLimit('');
       setAccColor('#820ad1');
+      setAccDiaFechamento('15');
       setEditingAccount(null);
       setShowAccountModal(false);
     } catch (err) {
@@ -738,11 +792,18 @@ export default function App() {
     }
   };
 
-  const handleAddCategory = async () => {
-    const nome = window.prompt('Digite o nome da nova categoria:');
-    if (!nome || !nome.trim()) return;
+  const handleAddCategory = () => {
+    setShowNewCategoryInput(true);
+    setNewCategoryName('');
+  };
+
+  const handleSaveNewCategoryInline = async () => {
+    if (!newCategoryName || !newCategoryName.trim()) {
+      setShowNewCategoryInput(false);
+      return;
+    }
     
-    // Gerar uma cor aleatória bonita
+    const nome = newCategoryName.trim();
     const randomColor = '#' + Math.floor(Math.random()*16777215).toString(16).padStart(6, '0');
     
     try {
@@ -750,7 +811,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          nome: nome.trim(),
+          nome,
           icone: 'HelpCircle',
           cor: randomColor,
           keywords: ''
@@ -758,7 +819,22 @@ export default function App() {
       });
       if (!res.ok) throw new Error();
       showToast(`Categoria "${nome}" criada com sucesso!`);
-      fetchDashboardData();
+      setShowNewCategoryInput(false);
+      setNewCategoryName('');
+      
+      const dashboardRes = await fetch(`${API_BASE}/dashboard`);
+      if (dashboardRes.ok) {
+        const data = await dashboardRes.json();
+        setTransacoes(data.transacoes);
+        setContas(data.contas);
+        setCategorias(data.categorias);
+        setEmprestimos(data.emprestimos);
+        
+        const newCatObj = data.categorias.find(c => c.nome.toLowerCase() === nome.toLowerCase());
+        if (newCatObj) {
+          setSelectedCategoryId(newCatObj.id.toString());
+        }
+      }
     } catch (err) {
       showToast('Erro ao criar nova categoria.');
     }
@@ -771,6 +847,7 @@ export default function App() {
     setAccBalance(account.tipo === 'cartao_credito' ? '' : account.saldo.toString());
     setAccLimit(account.tipo === 'cartao_credito' ? account.limite.toString() : '');
     setAccColor(account.cor);
+    setAccDiaFechamento(account.dia_fechamento ? account.dia_fechamento.toString() : '15');
     setShowAccountModal(true);
   };
 
@@ -779,6 +856,7 @@ export default function App() {
     setAccBalance('');
     setAccLimit('');
     setAccColor('#820ad1');
+    setAccDiaFechamento('15');
     setEditingAccount(null);
     setShowAccountModal(false);
   };
@@ -787,7 +865,19 @@ export default function App() {
     setEditingTransaction(tx);
     setRawAmount(Math.round(tx.valor * 100).toString());
     setTxType(tx.tipo);
-    setTxDescription(tx.descricao || '');
+    
+    // Check if it is an installment transaction
+    const match = (tx.descricao || '').match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+    if (match) {
+      setTxDescription(match[1]); // Show base description without suffix during editing
+      setIsInstallment(true);
+      setInstallmentsCount(parseInt(match[3], 10));
+    } else {
+      setTxDescription(tx.descricao || '');
+      setIsInstallment(false);
+      setInstallmentsCount(2);
+    }
+    
     setSelectedAccountId(tx.conta_id.toString());
     setSelectedCategoryId(tx.categoria_id ? tx.categoria_id.toString() : '8');
     setTxDate(tx.data);
@@ -803,6 +893,8 @@ export default function App() {
     setIsInstallment(false);
     setInstallmentsCount(2);
     setEditingTransaction(null);
+    setShowNewCategoryInput(false);
+    setNewCategoryName('');
     setShowAddModal(false);
   };
 
@@ -853,18 +945,22 @@ export default function App() {
     }
   };
 
-  const deleteLoan = async (id) => {
-    if (confirm('Deseja realmente excluir este empréstimo/contrato permanentemente?')) {
-      try {
-        const res = await fetch(`${API_BASE}/emprestimos/${id}`, { method: 'DELETE' });
-        if (!res.ok) throw new Error();
-        showToast('Contrato de Empréstimo excluído com sucesso!');
-        fetchDashboardData();
-        triggerSyncSim();
-      } catch (err) {
-        showToast('Erro ao remover empréstimo.');
+  const deleteLoan = (id) => {
+    showConfirm(
+      'Deseja excluir este empréstimo?',
+      'Esta ação excluirá permanentemente o empréstimo/contrato e todo o seu histórico.',
+      async () => {
+        try {
+          const res = await fetch(`${API_BASE}/emprestimos/${id}`, { method: 'DELETE' });
+          if (!res.ok) throw new Error();
+          showToast('Contrato de Empréstimo excluído com sucesso!');
+          fetchDashboardData();
+          triggerSyncSim();
+        } catch (err) {
+          showToast('Erro ao remover empréstimo.');
+        }
       }
-    }
+    );
   };
 
   const handleInstallmentSubmit = async (e) => {
@@ -1008,46 +1104,160 @@ export default function App() {
     };
   }, []);
 
-  // Delete transaction
-  const deleteTransaction = async (id) => {
-    if (confirm('Deseja excluir esta transação permanentemente?')) {
-      try {
-        const res = await fetch(`${API_BASE}/transacoes/${id}`, { method: 'DELETE' });
-        if (!res.ok) throw new Error();
-        showToast('Transação excluída e saldo revertido!');
-        fetchDashboardData();
-        triggerSyncSim();
-      } catch (err) {
-        showToast('Erro ao remover transação.');
-      }
+  // Bulk Edit
+  const handleBulkEditSubmit = async () => {
+    if (!bulkEditCategoryId) {
+      showToast('Selecione uma categoria para aplicar em lote.');
+      return;
+    }
+
+    try {
+      await Promise.all(selectedTransactions.map(async (id) => {
+        const tx = transacoes.find(t => t.id === id);
+        if (!tx) return;
+        const updatedTx = { ...tx, categoria_id: parseInt(bulkEditCategoryId) };
+        await fetch(`${API_BASE}/transacoes/${id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updatedTx)
+        });
+      }));
+
+      showToast(`Categoria de ${selectedTransactions.length} lançamentos alterada com sucesso!`);
+      setSelectedTransactions([]);
+      setBulkEditCategoryId('');
+      fetchDashboardData();
+    } catch (err) {
+      showToast('Erro ao atualizar lançamentos em lote.');
     }
   };
 
-  // Delete all transactions of an invoice
-  const deleteFatura = async (faturaKey) => {
+  const handleSelectAllTransactions = () => {
+    if (selectedTransactions.length === filteredTransactions.length && filteredTransactions.length > 0) {
+      setSelectedTransactions([]);
+    } else {
+      setSelectedTransactions(filteredTransactions.map(t => t.id));
+    }
+  };
+
+  const toggleSelectTransaction = (id) => {
+    setSelectedTransactions(prev => 
+      prev.includes(id) ? prev.filter(tId => tId !== id) : [...prev, id]
+    );
+  };
+
+  // Toggle paid status of a single transaction
+  const toggleTransactionPaid = async (id) => {
+    try {
+      const res = await fetch(`${API_BASE}/transacoes/${id}/toggle-paga`, { method: 'POST' });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      showToast(data.paga === 1 ? 'Lançamento marcado como PAGO!' : 'Lançamento marcado como PENDENTE!');
+      fetchDashboardData();
+      triggerSyncSim();
+    } catch (err) {
+      showToast('Erro ao atualizar status de pagamento.');
+    }
+  };
+
+  // Mark all transactions of a credit card invoice as paid
+  const payFatura = (faturaKey) => {
     const [yr, mn] = faturaKey.split('-');
     const months = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
     const label = `${months[parseInt(mn, 10) - 1]} de ${yr}`;
 
-    if (confirm(`Tem certeza absoluta de que deseja excluir TODOS os lançamentos da fatura de ${label}? Esta ação estornará os saldos de todas as contas associadas.`)) {
-      try {
-        const res = await fetch(`${API_BASE}/transacoes/fatura/${faturaKey}`, {
-          method: 'DELETE'
-        });
+    const acc = filterAccount ? contas.find(c => c.id === parseInt(filterAccount)) : null;
+    const confirmMessage = acc
+      ? `Deseja marcar TODOS os lançamentos da fatura de ${label} da conta "${acc.nome}" como PAGO?`
+      : `Deseja marcar TODOS os lançamentos de faturas de ${label} de TODAS as contas como PAGO?`;
 
-        if (!res.ok) {
-          const data = await res.json();
-          throw new Error(data.error || 'Erro na exclusão');
+    showConfirm(
+      'Pagar Fatura',
+      confirmMessage,
+      async () => {
+        try {
+          const accountsToPay = acc ? [acc.id] : contas.filter(c => c.tipo === 'cartao_credito').map(c => c.id);
+          
+          for (const accId of accountsToPay) {
+            const res = await fetch(`${API_BASE}/transacoes/fatura/pagar`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ conta_id: accId, fatura_mes_ano: faturaKey })
+            });
+            if (!res.ok) throw new Error();
+          }
+
+          showToast('Fatura marcada como PAGA com sucesso!');
+          fetchDashboardData();
+          triggerSyncSim();
+        } catch (err) {
+          showToast('Erro ao realizar pagamento da fatura.');
         }
-
-        showToast(`Lançamentos da fatura de ${label} excluídos com sucesso!`);
-        setFilterFatura('');
-        fetchDashboardData();
-        triggerSyncSim();
-      } catch (err) {
-        showToast(err.message || 'Erro ao excluir a fatura.');
       }
-    }
+    );
+  };
+
+  // Delete transaction
+  const deleteTransaction = (id) => {
+    showConfirm(
+      'Confirmar Exclusão',
+      'Deseja excluir esta transação permanentemente?',
+      async () => {
+        try {
+          const res = await fetch(`${API_BASE}/transacoes/${id}`, { method: 'DELETE' });
+          if (!res.ok) throw new Error();
+          showToast('Transação excluída e saldo revertido!');
+          fetchDashboardData();
+          triggerSyncSim();
+        } catch (err) {
+          showToast('Erro ao remover transação.');
+        }
+      }
+    );
+  };
+
+  // Delete all transactions of an invoice
+  const deleteFatura = (faturaKey) => {
+    const [yr, mn] = faturaKey.split('-');
+    const months = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+    const label = `${months[parseInt(mn, 10) - 1]} de ${yr}`;
+
+    const acc = filterAccount ? contas.find(c => c.id === parseInt(filterAccount)) : null;
+    const confirmMessage = acc
+      ? `Tem certeza absoluta de que deseja excluir os lançamentos da fatura de ${label} referentes à conta "${acc.nome}"? Esta ação estornará os saldos da conta associada.`
+      : `Tem certeza absoluta de que deseja excluir TODOS os lançamentos da fatura de ${label} de TODAS as contas? Esta ação estornará os saldos de todas as contas associadas.`;
+
+    showConfirm(
+      'Excluir Fatura',
+      confirmMessage,
+      async () => {
+        try {
+          let url = `${API_BASE}/transacoes/fatura/${faturaKey}`;
+          if (filterAccount) {
+            url += `?conta_id=${filterAccount}`;
+          }
+          const res = await fetch(url, {
+            method: 'DELETE'
+          });
+
+          if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.error || 'Erro na exclusão');
+          }
+
+          showToast(
+            acc
+              ? `Lançamentos da fatura de ${label} da conta "${acc.nome}" excluídos!`
+              : `Todos os lançamentos da fatura de ${label} excluídos com sucesso!`
+          );
+          setFilterFatura('');
+          fetchDashboardData();
+          triggerSyncSim();
+        } catch (err) {
+          showToast(err.message || 'Erro ao excluir a fatura.');
+        }
+      }
+    );
   };
 
   // Calculations for dashboard
@@ -1070,6 +1280,8 @@ export default function App() {
     let recSum = 0;
     let desSum = 0;
     transacoes.forEach(t => {
+      // Let's filter accurate baseline
+      const todayStr = new Date().toISOString().split('T')[0];
       if (t.data <= todayStr) {
         if (t.tipo === 'receita') recSum += t.valor;
         else desSum += t.valor;
@@ -1084,6 +1296,26 @@ export default function App() {
       }
     });
 
+    let parcelasAVencer = 0;
+    const currentRealMonth = new Date().toISOString().substring(0, 7);
+    const creditCardIds = new Set(contas.filter(c => c.tipo === 'cartao_credito').map(c => c.id));
+
+    transacoes.forEach(t => {
+      if (creditCardIds.has(t.conta_id)) {
+        if (t.tipo === 'despesa') {
+          if (t.fatura_mes_ano && t.fatura_mes_ano > currentRealMonth) {
+            parcelasAVencer += t.valor;
+          }
+        } else if (t.tipo === 'receita') {
+          if (t.fatura_mes_ano && t.fatura_mes_ano > currentRealMonth) {
+            parcelasAVencer -= t.valor;
+          }
+        }
+      }
+    });
+
+    const netParcelasAVencer = Math.max(0, parcelasAVencer);
+
     let aReceber = 0;
     let aPagar = 0;
     emprestimos.forEach(l => {
@@ -1097,6 +1329,9 @@ export default function App() {
       saldoGeral: recSum - desSum,
       saldoDisponivel,
       dividaCartao,
+      parcelasAVencer: netParcelasAVencer + aPagar,
+      netParcelasAVencer,
+      faturaAtualCartoes: Math.max(0, dividaCartao - netParcelasAVencer),
       saldoEmprestimos: aReceber - aPagar,
       totalAReceber: aReceber,
       totalAPagar: aPagar
@@ -1130,6 +1365,30 @@ export default function App() {
     }
     setParsedCsvRows(rows);
     setCsvImportSuccess(null);
+
+    // Auto-map headers
+    const newMappings = {
+      valor: -1,
+      tipo: -1,
+      data: -1,
+      descricao: -1,
+      conta: -1,
+      categoria: -1,
+      fatura_referencia: -1
+    };
+
+    headers.forEach((header, idx) => {
+      const h = header.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+      if (h === 'data') newMappings.data = idx;
+      else if (h === 'descricao' || h === 'desc' || h === 'detalhe') newMappings.descricao = idx;
+      else if (h === 'valor' || h === 'quantia') newMappings.valor = idx;
+      else if (h === 'conta' || h === 'cartao' || h === 'origem') newMappings.conta = idx;
+      else if (h === 'categoria' || h === 'grupo') newMappings.categoria = idx;
+      else if (h === 'tipo' || h === 'operacao') newMappings.tipo = idx;
+      else if (h.includes('fatura') || h.includes('referencia')) newMappings.fatura_referencia = idx;
+    });
+
+    setMappings(newMappings);
   };
 
   const prefillSampleCsv = () => {
@@ -1179,7 +1438,7 @@ export default function App() {
 
     const calculatedBalance = totalReceitas - totalDespesas;
     const expected = parseCsvAmount(expectedBalance);
-    const diff = !isNaN(expected) ? calculatedBalance - expected : 0;
+    const diff = !isNaN(expected) ? Math.abs(calculatedBalance) - Math.abs(expected) : 0;
     const isValid = !isNaN(expected) && Math.abs(diff) < 0.01;
 
     return { totalReceitas, totalDespesas, calculatedBalance, isValid, diff, hasExpected: !isNaN(expected) };
@@ -1204,9 +1463,31 @@ export default function App() {
         const desc = row[mappings.descricao] || 'Importação Planilha';
         const date = row[mappings.data] || new Date().toISOString().split('T')[0];
 
-        const accountName = row[mappings.conta];
-        let acc = contas.find(c => c.nome.toLowerCase().includes(accountName?.toLowerCase() || ''));
-        let accId = acc ? acc.id : (contas[0]?.id || 1);
+        const normalizeStr = (s) => {
+          if (!s) return '';
+          return s
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        };
+
+        let accId;
+        let acc = null;
+        if (csvTargetAccountId) {
+          accId = parseInt(csvTargetAccountId);
+          acc = contas.find(c => c.id === accId) || null;
+        } else {
+          const accountName = row[mappings.conta];
+          const accNameClean = normalizeStr(accountName);
+          acc = accNameClean ? contas.find(c => {
+            const cName = normalizeStr(c.nome);
+            return cName === accNameClean || accNameClean.includes(cName) || cName.includes(accNameClean);
+          }) : null;
+          accId = acc ? acc.id : (contas[0]?.id || 1);
+        }
 
         const isCard = acc ? acc.tipo === 'cartao_credito' : false;
         let faturaRef = null;
@@ -1227,7 +1508,11 @@ export default function App() {
         }
 
         const categoryName = row[mappings.categoria];
-        let cat = categorias.find(c => c.nome.toLowerCase().includes(categoryName?.toLowerCase() || ''));
+        const catNameClean = normalizeStr(categoryName);
+        let cat = catNameClean ? categorias.find(c => {
+          const cName = normalizeStr(c.nome);
+          return cName === catNameClean || catNameClean.includes(cName) || cName.includes(catNameClean);
+        }) : null;
         let catId = cat ? cat.id : 8;
 
         let tag = 'Importado';
@@ -1258,6 +1543,7 @@ export default function App() {
       triggerSyncSim();
       setCsvText('');
       setParsedCsvRows([]);
+      setCsvTargetAccountId('');
     } catch (err) {
       showToast('Erro ao importar CSV.');
     }
@@ -1478,11 +1764,11 @@ export default function App() {
           <p className="card-subtext">Saldos de contas correntes</p>
         </div>
 
-        <div className="summary-card cards">
-          <div className="card-icon-container"><CreditCard size={20} /></div>
-          <p className="card-title">Fatura Cartões</p>
-          <h2 className="card-value">{formatCurrency(metrics.dividaCartao)}</h2>
-          <p className="card-subtext">Dívidas ativas de crédito</p>
+        <div className="summary-card pending-installments" style={{ background: 'linear-gradient(135deg, rgba(230, 126, 34, 0.1) 0%, rgba(230, 126, 34, 0.02) 100%)', border: '1px solid rgba(230, 126, 34, 0.2)' }}>
+          <div className="card-icon-container" style={{ background: 'rgba(230, 126, 34, 0.15)', color: '#e67e22' }}><Calendar size={20} /></div>
+          <p className="card-title">Parcelas a Vencer</p>
+          <h2 className="card-value" style={{ color: '#e67e22' }}>{formatCurrency(metrics.parcelasAVencer)}</h2>
+          <p className="card-subtext">Cartões: {formatCurrency(metrics.netParcelasAVencer)} • Empréstimos: {formatCurrency(metrics.totalAPagar)}</p>
         </div>
 
         <div className="summary-card loans">
@@ -1511,8 +1797,26 @@ export default function App() {
             });
             const maxMonthlyVal = Math.max(...monthlyTotalsList, 100);
             const xStepVal = (400 - 45 - 20) / 11;
-            const pathD = monthlyTotalsList.map((val, i) => `${i === 0 ? 'M' : 'L'} ${45 + i * xStepVal} ${200 - (val / maxMonthlyVal) * 160}`).join(' ');
-            const areaD = `${pathD} L ${45 + 11 * xStepVal} 200 L 45 200 Z`;
+            
+            const linePoints = monthlyTotalsList.map((val, i) => ({
+              x: 45 + i * xStepVal,
+              y: 200 - (val / maxMonthlyVal) * 160
+            }));
+
+            let pathD = '';
+            if (linePoints.length > 0) {
+              pathD = `M ${linePoints[0].x} ${linePoints[0].y}`;
+              for (let i = 0; i < linePoints.length - 1; i++) {
+                const p0 = linePoints[i];
+                const p1 = linePoints[i + 1];
+                const cpX1 = p0.x + (p1.x - p0.x) / 2;
+                const cpY1 = p0.y;
+                const cpX2 = p0.x + (p1.x - p0.x) / 2;
+                const cpY2 = p1.y;
+                pathD += ` C ${cpX1} ${cpY1}, ${cpX2} ${cpY2}, ${p1.x} ${p1.y}`;
+              }
+            }
+            const areaD = linePoints.length > 0 ? `${pathD} L ${linePoints[linePoints.length - 1].x} 200 L ${linePoints[0].x} 200 Z` : '';
 
             const monthlyRevenues = monthsColumns.map(m => {
               return transacoes
@@ -1576,9 +1880,19 @@ export default function App() {
                             {val > 0 && (
                               <>
                                 <circle cx={cx} cy={cy} r="4" fill="var(--accent)" stroke="white" strokeWidth="1.5" />
-                                <text x={cx} y={cy - 10} fill="white" fontSize="7" fontWeight="800" textAnchor="middle">
-                                  {Math.round(val)}
-                                </text>
+                                <g>
+                                  <rect 
+                                    x={cx - 16} 
+                                    y={cy - 16} 
+                                    width="32" 
+                                    height="9" 
+                                    rx="2.5" 
+                                    fill="rgba(0, 0, 0, 0.65)" 
+                                  />
+                                  <text x={cx} y={cy - 9} fill="white" fontSize="6.5" fontWeight="900" textAnchor="middle">
+                                    {val >= 1000 ? `${(val / 1000).toFixed(1)}k` : Math.round(val)}
+                                  </text>
+                                </g>
                               </>
                             )}
                             <text x={cx} y="220" fill="var(--text-secondary)" fontSize="8" fontWeight="700" textAnchor="middle">{label}</text>
@@ -1589,48 +1903,49 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 2. Gastos por Categoria (Revised Bar Chart with grid backplate - 1fr slot) */}
+                {/* 2. Gastos por Categoria (Refactored into premium Horizontal Bar List to solve overlap) */}
                 <div className="panel">
                   <div className="panel-header">
                     <h3 className="panel-title"><TrendingUp size={18} /> Gastos por Categoria</h3>
                   </div>
-                  <div className="chart-box">
+                  <div className="chart-box" style={{ width: '100%', minHeight: '200px', justifyContent: 'flex-start', alignItems: 'stretch', padding: '10px 16px', overflowY: 'auto', maxHeight: '250px' }}>
                     {categoryExpenses.length > 0 ? (
-                      <svg viewBox="0 0 400 240" className="chart-svg">
-                        <defs>
-                          <filter id="bar-glow" x="-10%" y="-10%" width="120%" height="120%">
-                            <feDropShadow dx="0" dy="2" stdDeviation="3" floodOpacity="0.15" />
-                          </filter>
-                        </defs>
-
-                        {/* Elegant Grid Lines */}
-                        <line x1="20" y1="20" x2="380" y2="20" stroke="var(--glass-border)" strokeWidth="0.5" strokeDasharray="4 4" />
-                        <line x1="20" y1="90" x2="380" y2="90" stroke="var(--glass-border)" strokeWidth="0.5" strokeDasharray="4 4" />
-                        <line x1="20" y1="160" x2="380" y2="160" stroke="var(--glass-border)" strokeWidth="1" />
-
-                        {categoryExpenses.map((c, i) => {
-                          const maxVal = Math.max(...categoryExpenses.map(x => x.valor));
-                          const height = (c.valor / maxVal) * 140;
-                          const x = 50 + (i * (300 / categoryExpenses.length));
-                          const barWidth = Math.min(30, (200 / categoryExpenses.length));
-                          
-                          return (
-                            <g key={i}>
-                              <defs>
-                                <linearGradient id={`grad-${i}`} x1="0" y1="0" x2="0" y2="1">
-                                  <stop offset="0%" stopColor={c.cor} stopOpacity="1" />
-                                  <stop offset="100%" stopColor={c.cor} stopOpacity="0.2" />
-                                </linearGradient>
-                              </defs>
-                              <rect x={x - barWidth/2} y={160 - height} width={barWidth} height={height} rx="6" fill={`url(#grad-${i})`} filter="url(#bar-glow)" />
-                              <text x={x} y="185" fill="var(--text-secondary)" fontSize="10" fontWeight="600" textAnchor="middle" transform={`rotate(-15, ${x}, 185)`}>{c.nome.slice(0, 9)}</text>
-                              <text x={x} y={150 - height} fill="white" fontSize="9" fontWeight="700" textAnchor="middle">{Math.round(c.valor)}</text>
-                            </g>
-                          );
-                        })}
-                      </svg>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', width: '100%' }}>
+                        {categoryExpenses
+                          .sort((a, b) => b.valor - a.valor)
+                          .map((c, i) => {
+                            const maxVal = Math.max(...categoryExpenses.map(x => x.valor), 1);
+                            const percent = Math.round((c.valor / maxVal) * 100);
+                            
+                            return (
+                              <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px' }}>
+                                  <span style={{ fontWeight: '600', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <span style={{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', backgroundColor: c.cor }} />
+                                    {c.nome}
+                                  </span>
+                                  <span style={{ fontWeight: '700', color: 'white' }}>
+                                    {formatCurrency(c.valor)} <span style={{ fontSize: '10px', fontWeight: '500', color: 'var(--text-muted)' }}>({percent}%)</span>
+                                  </span>
+                                </div>
+                                <div style={{ width: '100%', height: '8px', background: 'rgba(255,255,255,0.03)', borderRadius: '4px', overflow: 'hidden', border: '1px solid rgba(255,255,255,0.04)' }}>
+                                  <div 
+                                    style={{ 
+                                      width: `${percent}%`, 
+                                      height: '100%', 
+                                      borderRadius: '4px', 
+                                      background: `linear-gradient(90deg, ${c.cor} 0%, ${c.cor}aa 100%)`,
+                                      boxShadow: `0 0 8px ${c.cor}66`,
+                                      transition: 'width 0.3s ease'
+                                    }} 
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
                     ) : (
-                      <p className="empty-state">Lançe despesas para gerar o gráfico.</p>
+                      <p className="empty-state" style={{ margin: 'auto', color: 'var(--text-secondary)' }}>Lance despesas para gerar o gráfico.</p>
                     )}
                   </div>
                 </div>
@@ -1721,8 +2036,8 @@ export default function App() {
                                       strokeWidth="1.5" 
                                       filter="url(#combo-shadow)" 
                                     />
-                                    <text x={p.x} y="192" fill="#2ecc71" fontSize="8.5" fontWeight="800" textAnchor="middle">
-                                      {Math.round(p.revVal)}
+                                    <text x={p.x} y="192" fill="#2ecc71" fontSize="8" fontWeight="900" textAnchor="middle">
+                                      {p.revVal >= 1000 ? `${(p.revVal / 1000).toFixed(1)}k` : Math.round(p.revVal)}
                                     </text>
                                   </>
                                 )}
@@ -1748,9 +2063,19 @@ export default function App() {
                                 return (
                                   <g key={`marker-${i}`}>
                                     <circle cx={p.x} cy={p.expY} r="4.5" fill="#ff6b6b" stroke="white" strokeWidth="2" />
-                                    <text x={p.x} y={p.expY - 12} fill="#ff6b6b" fontSize="8.5" fontWeight="800" textAnchor="middle">
-                                      {Math.round(p.expVal)}
-                                    </text>
+                                    <g>
+                                      <rect 
+                                        x={p.x - 16} 
+                                        y={p.expY - 17} 
+                                        width="32" 
+                                        height="9" 
+                                        rx="2.5" 
+                                        fill="rgba(0, 0, 0, 0.65)" 
+                                      />
+                                      <text x={p.x} y={p.expY - 10} fill="white" fontSize="6.5" fontWeight="900" textAnchor="middle">
+                                        {p.expVal >= 1000 ? `${(p.expVal / 1000).toFixed(1)}k` : Math.round(p.expVal)}
+                                      </text>
+                                    </g>
                                   </g>
                                 );
                               })}
@@ -1878,8 +2203,27 @@ export default function App() {
                   
                   <div className="cards-progress-container" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
                     {creditCardsList.map(card => {
-                      const spending = Math.abs(card.saldo);
-                      const percent = Math.min(100, Math.round((spending / card.limite) * 100)) || 0;
+                      const currentRealMonth = new Date().toISOString().substring(0, 7);
+                      let cardParcelasAVencer = 0;
+
+                      transacoes.forEach(t => {
+                        if (t.conta_id === card.id) {
+                          const isFuture = t.fatura_mes_ano && t.fatura_mes_ano > currentRealMonth;
+                          const tVal = t.tipo === 'despesa' ? t.valor : -t.valor;
+                          if (isFuture) {
+                            cardParcelasAVencer += tVal;
+                          }
+                        }
+                      });
+
+                      cardParcelasAVencer = Math.max(0, cardParcelasAVencer);
+                      const totalConsumido = Math.abs(card.saldo);
+                      const cardFaturaAtual = Math.max(0, totalConsumido - cardParcelasAVencer);
+                      
+                      const percentAtual = Math.min(100, Math.round((cardFaturaAtual / card.limite) * 100)) || 0;
+                      const percentFuturo = Math.min(100 - percentAtual, Math.round((cardParcelasAVencer / card.limite) * 100)) || 0;
+                      const percentTotal = Math.min(100, Math.round((totalConsumido / card.limite) * 100)) || 0;
+                      const disponivel = Math.max(0, card.limite - totalConsumido);
                       
                       return (
                         <div key={card.id} className="card-progress-item" style={{ background: 'rgba(255,255,255,0.01)', padding: '16px', borderRadius: '16px', border: '1px solid var(--glass-border)' }}>
@@ -1891,19 +2235,44 @@ export default function App() {
                             <span className="card-limit-info">Limite: {formatCurrency(card.limite)}</span>
                           </div>
 
-                          <div className="card-progress-bar-bg">
+                          <div className="card-progress-bar-bg" style={{ display: 'flex', overflow: 'hidden', height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.04)', marginBottom: '12px' }}>
                             <div 
-                              className="card-progress-fill" 
+                              title={`Fatura Atual: ${percentAtual}%`}
                               style={{ 
-                                width: `${percent}%`, 
-                                backgroundColor: percent > 85 ? 'var(--danger)' : card.cor 
+                                width: `${percentAtual}%`, 
+                                backgroundColor: card.cor,
+                                height: '100%',
+                                transition: 'width 0.3s ease'
+                              }} 
+                            />
+                            <div 
+                              title={`A Vencer: ${percentFuturo}%`}
+                              style={{ 
+                                width: `${percentFuturo}%`, 
+                                backgroundColor: '#e67e22',
+                                height: '100%',
+                                transition: 'width 0.3s ease'
                               }} 
                             />
                           </div>
 
-                          <div className="card-progress-details">
-                            <span>Gasto: {formatCurrency(spending)} ({percent}%)</span>
-                            <span>Disponível: {formatCurrency(card.limite - spending)}</span>
+                          <div className="card-progress-details" style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px' }}>
+                              <span style={{ color: 'var(--text-secondary)' }}>Fatura Atual ({percentAtual}%):</span>
+                              <span style={{ fontWeight: 'bold', color: 'white' }}>{formatCurrency(cardFaturaAtual)}</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px' }}>
+                              <span style={{ color: 'var(--text-secondary)' }}>Futuro a Vencer ({percentFuturo}%):</span>
+                              <span style={{ fontWeight: 'bold', color: '#e67e22' }}>{formatCurrency(cardParcelasAVencer)}</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '5px', marginTop: '3px', fontWeight: 'bold' }}>
+                              <span>Total Consumido ({percentTotal}%):</span>
+                              <span style={{ color: percentTotal > 85 ? 'var(--danger)' : 'white' }}>{formatCurrency(totalConsumido)}</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--success)', marginTop: '2px' }}>
+                              <span>Limite Disponível:</span>
+                              <span style={{ fontWeight: 'bold' }}>{formatCurrency(disponivel)}</span>
+                            </div>
                           </div>
                         </div>
                       );
@@ -1974,49 +2343,146 @@ export default function App() {
                     </select>
 
                     {filterFatura && (
-                      <button 
-                        type="button" 
-                        onClick={() => deleteFatura(filterFatura)} 
-                        className="btn-danger" 
-                        style={{ 
-                          display: 'flex', 
-                          alignItems: 'center', 
-                          gap: '6px', 
-                          padding: '8px 12px', 
-                          fontSize: '13px', 
-                          fontWeight: '700',
-                          borderRadius: '8px', 
-                          background: 'rgba(255, 77, 77, 0.15)',
-                          border: '1.5px solid #ff4d4d',
-                          color: '#ff4d4d',
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease-out'
-                        }}
-                        onMouseEnter={e => {
-                          e.currentTarget.style.background = '#ff4d4d';
-                          e.currentTarget.style.color = 'white';
-                        }}
-                        onMouseLeave={e => {
-                          e.currentTarget.style.background = 'rgba(255, 77, 77, 0.15)';
-                          e.currentTarget.style.color = '#ff4d4d';
-                        }}
-                        title="Excluir todos os lançamentos desta fatura"
-                      >
-                        <Trash2 size={14} /> Excluir Fatura
-                      </button>
+                      <>
+                        <button 
+                          type="button" 
+                          onClick={() => payFatura(filterFatura)} 
+                          className="btn-success" 
+                          style={{ 
+                            display: 'flex', 
+                            alignItems: 'center', 
+                            gap: '6px', 
+                            padding: '8px 12px', 
+                            fontSize: '13px', 
+                            fontWeight: '700',
+                            borderRadius: '8px', 
+                            background: 'rgba(46, 204, 113, 0.15)',
+                            border: '1.5px solid #2ecc71',
+                            color: '#2ecc71',
+                            cursor: 'pointer',
+                            transition: 'all 0.15s ease-out'
+                          }}
+                          onMouseEnter={e => {
+                            e.currentTarget.style.background = '#2ecc71';
+                            e.currentTarget.style.color = 'white';
+                          }}
+                          onMouseLeave={e => {
+                            e.currentTarget.style.background = 'rgba(46, 204, 113, 0.15)';
+                            e.currentTarget.style.color = '#2ecc71';
+                          }}
+                          title="Marcar todos os lançamentos desta fatura como pagos"
+                        >
+                          <Check size={14} /> Pagar Fatura
+                        </button>
+
+                        <button 
+                          type="button" 
+                          onClick={() => deleteFatura(filterFatura)} 
+                          className="btn-danger" 
+                          style={{ 
+                            display: 'flex', 
+                            alignItems: 'center', 
+                            gap: '6px', 
+                            padding: '8px 12px', 
+                            fontSize: '13px', 
+                            fontWeight: '700',
+                            borderRadius: '8px', 
+                            background: 'rgba(255, 77, 77, 0.15)',
+                            border: '1.5px solid #ff4d4d',
+                            color: '#ff4d4d',
+                            cursor: 'pointer',
+                            transition: 'all 0.15s ease-out'
+                          }}
+                          onMouseEnter={e => {
+                            e.currentTarget.style.background = '#ff4d4d';
+                            e.currentTarget.style.color = 'white';
+                          }}
+                          onMouseLeave={e => {
+                            e.currentTarget.style.background = 'rgba(255, 77, 77, 0.15)';
+                            e.currentTarget.style.color = '#ff4d4d';
+                          }}
+                          title="Excluir todos os lançamentos desta fatura"
+                        >
+                          <Trash2 size={14} /> Excluir Fatura
+                        </button>
+                      </>
                     )}
                   </div>
                 )}
               </div>
 
+              {/* Bulk Action Bar */}
+              {selectedTransactions.length > 0 && (
+                <div style={{ 
+                  background: 'var(--panel-bg)', 
+                  padding: '12px 16px', 
+                  borderRadius: '8px', 
+                  marginBottom: '16px', 
+                  display: 'flex', 
+                  alignItems: 'center', 
+                  justifyContent: 'space-between',
+                  border: '1px solid var(--primary)'
+                }}>
+                  <span style={{ fontSize: '14px', fontWeight: '500' }}>
+                    {selectedTransactions.length} lançamento(s) selecionado(s)
+                  </span>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <select 
+                      className="select-control" 
+                      value={bulkEditCategoryId} 
+                      onChange={e => setBulkEditCategoryId(e.target.value)}
+                      style={{ padding: '6px 10px', height: 'auto', fontSize: '13px' }}
+                    >
+                      <option value="">Alterar Categoria para...</option>
+                      {categorias.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}
+                    </select>
+                    <button 
+                      onClick={handleBulkEditSubmit}
+                      className="btn-primary" 
+                      style={{ padding: '6px 12px', fontSize: '13px' }}
+                      disabled={!bulkEditCategoryId}
+                    >
+                      Aplicar
+                    </button>
+                    <button 
+                      onClick={() => setSelectedTransactions([])}
+                      className="close-btn" 
+                      style={{ marginLeft: '8px', padding: '6px' }}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Transactions List */}
               <div className="tx-list">
+                {/* Select All Checkbox Header */}
+                {filteredTransactions.length > 0 && (
+                  <div style={{ padding: '10px 16px', display: 'flex', alignItems: 'center', gap: '12px', borderBottom: '1px solid var(--border-color)' }}>
+                    <input 
+                      type="checkbox" 
+                      checked={selectedTransactions.length === filteredTransactions.length && filteredTransactions.length > 0}
+                      onChange={handleSelectAllTransactions}
+                      style={{ cursor: 'pointer', accentColor: 'var(--primary)' }}
+                    />
+                    <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Selecionar Todos ({filteredTransactions.length})</span>
+                  </div>
+                )}
                 {filteredTransactions.map(tx => {
                   const Icon = getCategoryIcon(tx.categoria_id);
                   const color = getCategoryColor(tx.categoria_id);
                   
                   return (
                     <div key={tx.id} className="tx-row">
+                      <div style={{ display: 'flex', alignItems: 'center', paddingRight: '12px' }}>
+                        <input 
+                          type="checkbox" 
+                          checked={selectedTransactions.includes(tx.id)}
+                          onChange={() => toggleSelectTransaction(tx.id)}
+                          style={{ cursor: 'pointer', accentColor: 'var(--primary)' }}
+                        />
+                      </div>
                       <div className="tx-icon-wrapper" style={{ color: color, background: `${color}15` }}>
                         <Icon size={18} />
                       </div>
@@ -2058,6 +2524,54 @@ export default function App() {
 
                       <div className={`tx-value ${tx.tipo}`}>
                         {tx.tipo === 'despesa' ? '-' : '+'}{formatCurrency(tx.valor)}
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', marginLeft: '12px' }}>
+                        {tx.paga === 1 || tx.paga === undefined ? (
+                          <button 
+                            onClick={() => toggleTransactionPaid(tx.id)} 
+                            className="paid-toggle-btn paid"
+                            title="Marcar como Pendente"
+                            style={{
+                              background: 'rgba(39, 174, 96, 0.12)',
+                              color: '#2ecc71',
+                              border: '1px solid rgba(39, 174, 96, 0.3)',
+                              borderRadius: '20px',
+                              padding: '4px 10px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11px',
+                              fontWeight: '600',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            <Check size={12} strokeWidth={3} /> Paga
+                          </button>
+                        ) : (
+                          <button 
+                            onClick={() => toggleTransactionPaid(tx.id)} 
+                            className="paid-toggle-btn pending"
+                            title="Marcar como Paga"
+                            style={{
+                              background: 'rgba(230, 126, 34, 0.12)',
+                              color: '#e67e22',
+                              border: '1px solid rgba(230, 126, 34, 0.3)',
+                              borderRadius: '20px',
+                              padding: '4px 10px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11px',
+                              fontWeight: '600',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            <span style={{ display: 'inline-block', width: '6px', height: '6px', backgroundColor: '#e67e22', borderRadius: '50%' }}></span> Pendente
+                          </button>
+                        )}
                       </div>
 
                       <div style={{ display: 'flex', gap: '8px', marginLeft: '10px' }}>
@@ -2128,7 +2642,34 @@ export default function App() {
                 </h4>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
                   {contas.filter(c => c.tipo === 'cartao_credito').map(c => {
-                    const spending = Math.abs(c.saldo);
+                    const diaFechamento = c.dia_fechamento || 15;
+                    const today = new Date();
+                    let faturaMes = today.getMonth() + 1;
+                    let faturaAno = today.getFullYear();
+                    
+                    if (today.getDate() > diaFechamento) {
+                      faturaMes += 1;
+                      if (faturaMes > 12) {
+                        faturaMes = 1;
+                        faturaAno += 1;
+                      }
+                    }
+                    
+                    const currentOpenFatura = `${faturaAno}-${String(faturaMes).padStart(2, '0')}`;
+                    
+                    let calculatedSpending = 0;
+                    transacoes.filter(tx => tx.conta_id === c.id).forEach(tx => {
+                      if (tx.fatura_mes_ano && tx.fatura_mes_ano >= currentOpenFatura) {
+                        if (tx.tipo === 'despesa') {
+                          calculatedSpending += tx.valor;
+                        } else if (tx.tipo === 'receita') {
+                          calculatedSpending -= tx.valor;
+                        }
+                      }
+                    });
+                    
+                    const spending = Math.max(0, calculatedSpending);
+                    const availableLimit = Math.max(0, c.limite - spending);
                     const percent = Math.min(100, Math.round((spending / c.limite) * 100)) || 0;
 
                     return (
@@ -2145,12 +2686,16 @@ export default function App() {
                             <button onClick={() => handleDeleteAccount(c.id, c.nome)} className="close-btn" style={{ color: 'var(--danger)', opacity: 0.7 }} title="Excluir Cartão Permanentemente">
                               <Trash2 size={12} />
                             </button>
-                            <span className="tx-date">Crédito</span>
+                            <span className="tx-date">Crédito (Dia {diaFechamento})</span>
                           </div>
                         </div>
                         <div style={{ margin: '14px 0' }}>
-                          <p className="card-title">Saldo Utilizado (Fatura Atual)</p>
-                          <h3 className="card-value" style={{ color: 'var(--danger)' }}>{formatCurrency(spending)}</h3>
+                          <p className="card-title">Limite Disponível</p>
+                          <h3 className="card-value" style={{ color: 'var(--success)' }}>{formatCurrency(availableLimit)}</h3>
+                        </div>
+                        <div style={{ margin: '14px 0', opacity: 0.8 }}>
+                          <p className="card-title">Saldo Utilizado (Fatura {String(faturaMes).padStart(2, '0')}/{faturaAno} em diante)</p>
+                          <h4 className="card-value" style={{ color: 'var(--danger)', fontSize: '14px' }}>{formatCurrency(spending)}</h4>
                         </div>
                         <div className="card-progress-bar-bg" style={{ margin: '10px 0' }}>
                           <div 
@@ -2252,6 +2797,9 @@ export default function App() {
                         
                         const isAdvanced = !!loan.tipo_amortizacao;
                         const schedule = isAdvanced ? calculateAmortization(loan.valor_principal || loan.valor, loan.taxa_juros_mensal || 0, loan.prazo_meses || 1, loan.tipo_amortizacao || 'price', loan.iof_financiado || 0, loan.seguro_prestamista || 0) : [];
+                        const totalJuros = isAdvanced ? schedule.reduce((sum, row) => sum + row.interest, 0) : 0;
+                        const valorTotalDivida = isAdvanced ? ((loan.valor_principal || loan.valor) + (loan.iof_financiado || 0) + totalJuros) : loan.valor;
+                        const computedCET = isAdvanced ? calculateCET(loan.valor_principal || loan.valor, loan.taxa_juros_mensal || 0, loan.prazo_meses || 1, loan.iof_financiado || 0, loan.seguro_prestamista || 0) : null;
                         
                         return (
                           <div key={loan.id} className="loan-card" style={{ display: 'flex', flexDirection: 'column', gap: '16px', opacity: loan.status === 'liquidado' ? 0.6 : 1, padding: '20px' }}>
@@ -2293,12 +2841,12 @@ export default function App() {
                                   <div style={{ fontWeight: '700', color: 'white', fontSize: '13px' }}>{formatCurrency(loan.seguro_prestamista)}</div>
                                 </div>
                                 <div>
-                                  <span className="card-title" style={{ fontSize: '10px' }}>Valor Financiado</span>
-                                  <div style={{ fontWeight: '700', color: 'var(--accent)', fontSize: '13px' }}>{formatCurrency(loan.valor)}</div>
+                                  <span className="card-title" style={{ fontSize: '10px' }}>Valor Total Dívida</span>
+                                  <div style={{ fontWeight: '700', color: 'var(--accent)', fontSize: '13px' }}>{formatCurrency(valorTotalDivida)}</div>
                                 </div>
                                 <div>
-                                  <span className="card-title" style={{ fontSize: '10px' }}>Amortização</span>
-                                  <div style={{ fontWeight: '700', color: 'white', fontSize: '13px' }}>{loan.tipo_amortizacao === 'price' ? 'Tabela PRICE' : 'Tabela SAC'}</div>
+                                  <span className="card-title" style={{ fontSize: '10px' }}>CET Mensal</span>
+                                  <div style={{ fontWeight: '700', color: 'var(--success)', fontSize: '13px' }}>{computedCET ? `${computedCET.mensal.toFixed(2)}% a.m.` : 'N/A'}</div>
                                 </div>
                                 <div>
                                   <span className="card-title" style={{ fontSize: '10px' }}>Taxa Nominal</span>
@@ -2306,7 +2854,7 @@ export default function App() {
                                 </div>
                                 <div>
                                   <span className="card-title" style={{ fontSize: '10px' }}>CET Anual</span>
-                                  <div style={{ fontWeight: '700', color: 'var(--success)', fontSize: '13px' }}>{loan.taxa_cet_mensal ? `${(loan.taxa_cet_mensal).toFixed(2)}% a.a.` : 'N/A'}</div>
+                                  <div style={{ fontWeight: '700', color: 'var(--success)', fontSize: '13px' }}>{computedCET ? `${computedCET.anual.toFixed(2)}% a.a.` : 'N/A'}</div>
                                 </div>
                                 <div>
                                   <span className="card-title" style={{ fontSize: '10px' }}>Prazo</span>
@@ -2900,14 +3448,21 @@ export default function App() {
 
                 {parsedCsvRows.length > 0 && (
                   <>
-                    <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
-                      <div className="form-group" style={{ flex: 1, minWidth: '200px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
+                      <div className="form-group">
                         <label className="form-label">Saldo Esperado (R$):</label>
                         <input type="text" className="text-input" placeholder="Ex: 1100,00" value={expectedBalance} onChange={e => setExpectedBalance(e.target.value)} />
                       </div>
-                      <div className="form-group" style={{ flex: 1, minWidth: '200px' }}>
+                      <div className="form-group">
                         <label className="form-label">Mês de Fatura Padrão (Opcional):</label>
                         <input type="month" className="text-input" value={csvFaturaGlobal} onChange={e => setCsvFaturaGlobal(e.target.value)} />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label">Forçar Conta de Destino (Opcional):</label>
+                        <select className="select-control" value={csvTargetAccountId} onChange={e => setCsvTargetAccountId(e.target.value)}>
+                          <option value="">-- Autodetectar pela coluna "Conta" --</option>
+                          {contas.map(a => <option key={a.id} value={a.id}>{a.nome}</option>)}
+                        </select>
                       </div>
                     </div>
 
@@ -3037,60 +3592,139 @@ export default function App() {
                   );
                 })()}
 
-                {!editingTransaction && txType === 'despesa' && (
-                  <div className="form-group" style={{ 
-                    marginTop: '16px', 
-                    padding: '12px', 
-                    background: 'rgba(255,255,255,0.03)', 
-                    border: '1px solid rgba(255,255,255,0.05)', 
-                    borderRadius: '8px',
-                    animation: 'fadeIn 0.2s ease-out'
-                  }}>
-                    <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', userSelect: 'none', margin: 0 }}>
-                      <input 
-                        type="checkbox" 
-                        checked={isInstallment} 
-                        onChange={e => setIsInstallment(e.target.checked)} 
-                        style={{ width: '16px', height: '16px', accentColor: 'var(--accent)', cursor: 'pointer' }} 
-                      />
-                      <span style={{ fontWeight: '600' }}>Parcelar este lançamento</span>
-                    </label>
+                {(() => {
+                  const isEditingExistingInstallment = editingTransaction && !!editingTransaction.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+                  if (txType !== 'despesa') return null;
 
-                    {isInstallment && (
-                      <div style={{ marginTop: '12px', display: 'flex', alignItems: 'center', gap: '12px', animation: 'fadeIn 0.15s ease-out' }}>
-                        <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Quantidade de Parcelas:</span>
-                        <select 
-                          className="select-control" 
-                          value={installmentsCount} 
-                          onChange={e => setInstallmentsCount(parseInt(e.target.value))}
-                          style={{ 
-                            padding: '8px 12px', 
-                            background: 'rgba(255,255,255,0.05)', 
-                            border: '1px solid var(--glass-border)', 
-                            color: 'white', 
-                            borderRadius: '6px',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          {[2,3,4,5,6,7,8,9,10,11,12,18,24,36,48].map(num => (
-                            <option key={num} value={num} style={{ background: '#1c1c1e' }}>{num}x</option>
-                          ))}
-                        </select>
-                        <span style={{ fontSize: '12px', color: 'var(--accent)', fontWeight: '700' }}>
-                          ({installmentsCount}x de R$ {formatCurrency(numericValue / installmentsCount).replace('R$', '').trim()})
+                  if (isEditingExistingInstallment) {
+                    const match = editingTransaction.descricao.match(/^(.*?)\s*\(Parcela (\d+)\/(\d+)\)$/);
+                    const currentIdx = match[2];
+                    const totalIdx = match[3];
+                    return (
+                      <div className="form-group" style={{ 
+                        marginTop: '16px', 
+                        padding: '12px', 
+                        background: 'rgba(255,255,255,0.03)', 
+                        border: '1px solid rgba(255,255,255,0.05)', 
+                        borderRadius: '8px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between'
+                      }}>
+                        <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--warning)' }}>⚠️ Lançamento Parcelado Ativo</span>
+                        <span style={{ 
+                          fontSize: '12px', 
+                          background: 'var(--warning-glow)', 
+                          color: 'var(--warning)', 
+                          padding: '4px 8px', 
+                          borderRadius: '6px',
+                          fontWeight: '800' 
+                        }}>
+                          Parcela {currentIdx} de {totalIdx}
                         </span>
                       </div>
-                    )}
-                  </div>
-                )}
+                    );
+                  }
 
-                <div className="form-group">
+                  return (
+                    <div className="form-group" style={{ 
+                      marginTop: '16px', 
+                      padding: '12px', 
+                      background: 'rgba(255,255,255,0.03)', 
+                      border: '1px solid rgba(255,255,255,0.05)', 
+                      borderRadius: '8px',
+                      animation: 'fadeIn 0.2s ease-out'
+                    }}>
+                      <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', userSelect: 'none', margin: 0 }}>
+                        <input 
+                          type="checkbox" 
+                          checked={isInstallment} 
+                          onChange={e => setIsInstallment(e.target.checked)} 
+                          style={{ width: '16px', height: '16px', accentColor: 'var(--accent)', cursor: 'pointer' }} 
+                        />
+                        <span style={{ fontWeight: '600' }}>Parcelar este lançamento</span>
+                      </label>
+
+                      {isInstallment && (
+                        <div style={{ marginTop: '12px', display: 'flex', alignItems: 'center', gap: '8px', animation: 'fadeIn 0.15s ease-out' }}>
+                          <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Quantidade de Parcelas:</span>
+                          <input 
+                            type="number" 
+                            min="2" 
+                            max="120"
+                            value={installmentsCount} 
+                            onChange={e => {
+                              const val = parseInt(e.target.value);
+                              setInstallmentsCount(isNaN(val) ? '' : val);
+                            }}
+                            onBlur={() => {
+                              if (!installmentsCount || installmentsCount < 2) {
+                                setInstallmentsCount(2);
+                              }
+                            }}
+                            style={{ 
+                              width: '75px',
+                              padding: '8px 12px', 
+                              background: 'rgba(255,255,255,0.05)', 
+                              border: '1px solid var(--glass-border)', 
+                              color: 'white', 
+                              borderRadius: '6px',
+                              textAlign: 'center',
+                              fontWeight: 'bold'
+                            }}
+                          />
+                          <span style={{ fontSize: '13px', color: 'var(--text-secondary)', marginRight: '4px' }}>vezes</span>
+                          {installmentsCount >= 2 && (
+                            <span style={{ fontSize: '12px', color: 'var(--accent)', fontWeight: '700' }}>
+                              ({installmentsCount}x de {formatCurrency(numericValue / installmentsCount)})
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                 <div className="form-group">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <label className="form-label">Categoria (Opcional)</label>
-                    <button type="button" onClick={handleAddCategory} style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}>
-                      + Nova Categoria
-                    </button>
+                    {!showNewCategoryInput && (
+                      <button type="button" onClick={handleAddCategory} style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', fontSize: '12px', fontWeight: 'bold' }}>
+                        + Nova Categoria
+                      </button>
+                    )}
                   </div>
+                  
+                  {showNewCategoryInput && (
+                    <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', padding: '8px', background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.05)', borderRadius: '8px', animation: 'fadeIn 0.2s ease' }}>
+                      <input 
+                        type="text" 
+                        className="text-input" 
+                        placeholder="Nome da categoria (ex: Salário)" 
+                        value={newCategoryName} 
+                        onChange={e => setNewCategoryName(e.target.value)} 
+                        style={{ flex: 1, padding: '8px 12px', fontSize: '13px', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--glass-border)', color: 'white', borderRadius: '8px' }}
+                        autoFocus
+                      />
+                      <button 
+                        type="button" 
+                        onClick={handleSaveNewCategoryInline} 
+                        className="btn-primary" 
+                        style={{ padding: '8px 16px', fontSize: '13px', width: 'auto' }}
+                      >
+                        Salvar
+                      </button>
+                      <button 
+                        type="button" 
+                        onClick={() => { setShowNewCategoryInput(false); setNewCategoryName(''); }} 
+                        className="btn-secondary" 
+                        style={{ padding: '8px 12px', fontSize: '13px', width: 'auto' }}
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  )}
+
                   <div className="selector-grid">
                     {categorias.map(c => {
                       const Icon = IconMap[c.icone] || HelpCircle;
@@ -3313,16 +3947,30 @@ export default function App() {
                     />
                   </div>
                 ) : (
-                  <div className="form-group">
-                    <label className="form-label">Limite de Crédito do Cartão (R$)</label>
-                    <input 
-                      type="number" 
-                      step="0.01" 
-                      className="text-input" 
-                      placeholder="5000.00" 
-                      value={accLimit} 
-                      onChange={e => setAccLimit(e.target.value)} 
-                    />
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                    <div className="form-group">
+                      <label className="form-label">Limite de Crédito (R$)</label>
+                      <input 
+                        type="number" 
+                        step="0.01" 
+                        className="text-input" 
+                        placeholder="5000.00" 
+                        value={accLimit} 
+                        onChange={e => setAccLimit(e.target.value)} 
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Dia de Fechamento</label>
+                      <input 
+                        type="number" 
+                        min="1" 
+                        max="31" 
+                        className="text-input" 
+                        placeholder="15" 
+                        value={accDiaFechamento} 
+                        onChange={e => setAccDiaFechamento(e.target.value)} 
+                      />
+                    </div>
                   </div>
                 )}
 
@@ -3355,6 +4003,47 @@ export default function App() {
                 <button type="submit" className="btn-primary">{editingAccount ? 'Salvar Alterações' : 'Criar Conta'}</button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Custom Confirmation Modal */}
+      {confirmModal.show && (
+        <div className="modal-overlay" onClick={() => setConfirmModal(prev => ({ ...prev, show: false }))}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '400px' }}>
+            <div className="modal-header" style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+              <h3 className="modal-title" style={{ color: 'var(--danger)', fontSize: '16px', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
+                <AlertTriangle size={18} /> {confirmModal.title}
+              </h3>
+              <button onClick={() => setConfirmModal(prev => ({ ...prev, show: false }))} className="close-btn">&times;</button>
+            </div>
+            <div className="modal-body" style={{ padding: '20px 0', fontSize: '14px', color: 'var(--text-secondary)', lineHeight: '1.5' }}>
+              {confirmModal.message}
+            </div>
+            <div className="modal-footer" style={{ borderTop: '1px solid rgba(255,255,255,0.05)', display: 'flex', gap: '10px', justifyContent: 'flex-end', paddingTop: '15px' }}>
+              <button type="button" onClick={() => setConfirmModal(prev => ({ ...prev, show: false }))} className="btn-secondary" style={{ padding: '8px 16px', fontSize: '13px' }}>
+                Cancelar
+              </button>
+              <button 
+                type="button" 
+                onClick={() => {
+                  confirmModal.onConfirm();
+                  setConfirmModal(prev => ({ ...prev, show: false }));
+                }} 
+                className="btn-danger" 
+                style={{ 
+                  padding: '8px 16px', 
+                  fontSize: '13px',
+                  background: '#ff4d4d',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '8px',
+                  fontWeight: '600',
+                  cursor: 'pointer'
+                }}
+              >
+                Confirmar
+              </button>
+            </div>
           </div>
         </div>
       )}

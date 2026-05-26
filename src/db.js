@@ -28,7 +28,7 @@ db.on('populate', async () => {
   await db.contas.bulkAdd([
     { nome: 'Nubank (Crédito)', tipo: 'cartao_credito', saldo: 0.00, limite: 5000.00, cor: '#820ad1' },
     { nome: 'PicPay (Carteira)', tipo: 'conta_corrente', saldo: 0.00, limite: 0.00, cor: '#21c25e' },
-    { nome: 'Mercado Pago', tipo: 'conta_corrente', saldo: 0.00, limite: 0.00, cor: '#009ee3' },
+    { nome: 'Mercado Pago (Crédito)', tipo: 'cartao_credito', saldo: 0.00, limite: 5000.00, cor: '#009ee3' },
     { nome: 'C6 Bank (Crédito)', tipo: 'cartao_credito', saldo: 0.00, limite: 3000.00, cor: '#000000' },
     { nome: 'Rico Investimentos', tipo: 'investimento', saldo: 0.00, limite: 0.00, cor: '#f7931e' },
     { nome: 'Carrefour (Crédito)', tipo: 'cartao_credito', saldo: 0.00, limite: 2000.00, cor: '#005ca9' }

@@ -159,6 +159,7 @@
 .summary-card.balance::before { background: var(--info); }
 .summary-card.available::before { background: var(--success); }
 .summary-card.cards::before { background: var(--accent); }
+.summary-card.pending-installments::before { background: #e67e22; }
 .summary-card.loans::before { background: var(--warning); }
 
 .summary-card:hover {
@@ -183,6 +184,7 @@
 .summary-card.balance .card-icon-container { color: var(--info); background: var(--info-glow); }
 .summary-card.available .card-icon-container { color: var(--success); background: var(--success-glow); }
 .summary-card.cards .card-icon-container { color: var(--accent); background: var(--accent-glow); }
+.summary-card.pending-installments .card-icon-container { color: #e67e22; background: rgba(230, 126, 34, 0.15); }
 .summary-card.loans .card-icon-container { color: var(--warning); background: var(--warning-glow); }
 
 .card-title {
