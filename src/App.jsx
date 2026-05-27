@@ -132,6 +132,7 @@ export default function App() {
     const today = new Date();
     return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
   });
+  const [filterInstallment, setFilterInstallment] = useState('');
 
   // Form State for Quick Add
   const [rawAmount, setRawAmount] = useState(''); // Stores typed digits e.g. '12350' (R$ 123,50)
@@ -2046,10 +2047,23 @@ export default function App() {
         const matchesMonth = filterMonth 
           ? (t.fatura_mes_ano === filterMonth || (!t.fatura_mes_ano && t.data && t.data.startsWith(filterMonth))) 
           : true;
-        return matchesSearch && matchesCategory && matchesAccount && matchesType && matchesFatura && matchesMonth;
+        const isInstallment = !!(t.descricao && t.descricao.match(/\(Parcela \d+\/\d+\)$/));
+        const matchesInstallment = filterInstallment === 'parcelado' ? isInstallment :
+                                   filterInstallment === 'a_vista' ? !isInstallment : true;
+        return matchesSearch && matchesCategory && matchesAccount && matchesType && matchesFatura && matchesMonth && matchesInstallment;
       })
       .sort((a, b) => b.data.localeCompare(a.data) || b.id - a.id);
-  }, [transacoes, searchTerm, filterCategory, filterAccount, filterType, filterFatura, filterMonth]);
+  }, [transacoes, searchTerm, filterCategory, filterAccount, filterType, filterFatura, filterMonth, filterInstallment]);
+
+  const filteredTotals = useMemo(() => {
+    let receitas = 0;
+    let despesas = 0;
+    filteredTransactions.forEach(t => {
+      if (t.tipo === 'receita') receitas += t.valor;
+      else despesas += t.valor;
+    });
+    return { receitas, despesas, saldo: receitas - despesas };
+  }, [filteredTransactions]);
 
   const categoryExpenses = useMemo(() => {
     const map = {};
@@ -2728,6 +2742,12 @@ export default function App() {
                   <option value="despesa">Despesas</option>
                 </select>
 
+                <select className="select-control filter-select" value={filterInstallment} onChange={e => setFilterInstallment(e.target.value)}>
+                  <option value="">Formato</option>
+                  <option value="a_vista">À Vista</option>
+                  <option value="parcelado">Parcelado</option>
+                </select>
+
                 <input 
                   type="month" 
                   className="select-control filter-select" 
@@ -2819,6 +2839,86 @@ export default function App() {
                   </div>
                 )}
               </div>
+
+              {/* Totalização das Transações Filtradas */}
+              {filteredTransactions.length > 0 && (
+                <div style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gap: '12px',
+                  marginBottom: '16px',
+                  animation: 'fadeIn 0.3s ease-out'
+                }}>
+                  {/* Receitas */}
+                  <div style={{
+                    background: 'rgba(46, 204, 113, 0.05)',
+                    border: '1.5px solid rgba(46, 204, 113, 0.15)',
+                    borderRadius: '10px',
+                    padding: '12px 16px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    boxShadow: '0 4px 15px rgba(46, 204, 113, 0.03)'
+                  }}>
+                    <div>
+                      <span style={{ fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'rgba(255,255,255,0.4)', display: 'block', marginBottom: '4px' }}>Receitas Filtradas</span>
+                      <span style={{ fontSize: '18px', fontWeight: '800', color: '#2ecc71' }}>R$ {formatCurrency(filteredTotals.receitas)}</span>
+                    </div>
+                    <div style={{ background: 'rgba(46, 204, 113, 0.15)', color: '#2ecc71', padding: '8px', borderRadius: '8px', display: 'flex', alignItems: 'center' }}>
+                      <ArrowUpRight size={18} />
+                    </div>
+                  </div>
+
+                  {/* Despesas */}
+                  <div style={{
+                    background: 'rgba(231, 76, 60, 0.05)',
+                    border: '1.5px solid rgba(231, 76, 60, 0.15)',
+                    borderRadius: '10px',
+                    padding: '12px 16px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    boxShadow: '0 4px 15px rgba(231, 76, 60, 0.03)'
+                  }}>
+                    <div>
+                      <span style={{ fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'rgba(255,255,255,0.4)', display: 'block', marginBottom: '4px' }}>Despesas Filtradas</span>
+                      <span style={{ fontSize: '18px', fontWeight: '800', color: '#e74c3c' }}>R$ {formatCurrency(filteredTotals.despesas)}</span>
+                    </div>
+                    <div style={{ background: 'rgba(231, 76, 60, 0.15)', color: '#e74c3c', padding: '8px', borderRadius: '8px', display: 'flex', alignItems: 'center' }}>
+                      <ArrowDownLeft size={18} />
+                    </div>
+                  </div>
+
+                  {/* Saldo Líquido */}
+                  <div style={{
+                    background: filteredTotals.saldo >= 0 ? 'rgba(52, 152, 219, 0.05)' : 'rgba(241, 196, 15, 0.05)',
+                    border: filteredTotals.saldo >= 0 ? '1.5px solid rgba(52, 152, 219, 0.15)' : '1.5px solid rgba(241, 196, 15, 0.15)',
+                    borderRadius: '10px',
+                    padding: '12px 16px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    boxShadow: filteredTotals.saldo >= 0 ? '0 4px 15px rgba(52, 152, 219, 0.03)' : '0 4px 15px rgba(241, 196, 15, 0.03)'
+                  }}>
+                    <div>
+                      <span style={{ fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'rgba(255,255,255,0.4)', display: 'block', marginBottom: '4px' }}>Saldo Líquido</span>
+                      <span style={{ fontSize: '18px', fontWeight: '800', color: filteredTotals.saldo >= 0 ? '#3498db' : '#f1c40f' }}>
+                        R$ {formatCurrency(filteredTotals.saldo)}
+                      </span>
+                    </div>
+                    <div style={{ 
+                      background: filteredTotals.saldo >= 0 ? 'rgba(52, 152, 219, 0.15)' : 'rgba(241, 196, 15, 0.15)', 
+                      color: filteredTotals.saldo >= 0 ? '#3498db' : '#f1c40f', 
+                      padding: '8px', 
+                      borderRadius: '8px', 
+                      display: 'flex', 
+                      alignItems: 'center' 
+                    }}>
+                      <Activity size={18} />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Bulk Action Bar */}
               {selectedTransactions.length > 0 && (
