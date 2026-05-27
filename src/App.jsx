@@ -2862,7 +2862,7 @@ export default function App() {
                   }}>
                     <div>
                       <span style={{ fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'rgba(255,255,255,0.4)', display: 'block', marginBottom: '4px' }}>Receitas Filtradas</span>
-                      <span style={{ fontSize: '18px', fontWeight: '800', color: '#2ecc71' }}>R$ {formatCurrency(filteredTotals.receitas)}</span>
+                      <span style={{ fontSize: '18px', fontWeight: '800', color: '#2ecc71' }}>{formatCurrency(filteredTotals.receitas)}</span>
                     </div>
                     <div style={{ background: 'rgba(46, 204, 113, 0.15)', color: '#2ecc71', padding: '8px', borderRadius: '8px', display: 'flex', alignItems: 'center' }}>
                       <ArrowUpRight size={18} />
@@ -2882,7 +2882,7 @@ export default function App() {
                   }}>
                     <div>
                       <span style={{ fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'rgba(255,255,255,0.4)', display: 'block', marginBottom: '4px' }}>Despesas Filtradas</span>
-                      <span style={{ fontSize: '18px', fontWeight: '800', color: '#e74c3c' }}>R$ {formatCurrency(filteredTotals.despesas)}</span>
+                      <span style={{ fontSize: '18px', fontWeight: '800', color: '#e74c3c' }}>{formatCurrency(filteredTotals.despesas)}</span>
                     </div>
                     <div style={{ background: 'rgba(231, 76, 60, 0.15)', color: '#e74c3c', padding: '8px', borderRadius: '8px', display: 'flex', alignItems: 'center' }}>
                       <ArrowDownLeft size={18} />
@@ -2903,7 +2903,7 @@ export default function App() {
                     <div>
                       <span style={{ fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px', color: 'rgba(255,255,255,0.4)', display: 'block', marginBottom: '4px' }}>Saldo Líquido</span>
                       <span style={{ fontSize: '18px', fontWeight: '800', color: filteredTotals.saldo >= 0 ? '#3498db' : '#f1c40f' }}>
-                        R$ {formatCurrency(filteredTotals.saldo)}
+                        {formatCurrency(filteredTotals.saldo)}
                       </span>
                     </div>
                     <div style={{ 
