@@ -197,6 +197,8 @@ export default function App() {
   const [instAmount, setInstAmount] = useState('');
   const [instDate, setInstDate] = useState(new Date().toISOString().split('T')[0]);
   const [instDesc, setInstDesc] = useState('');
+  const [instQuantity, setInstQuantity] = useState(1);
+  const [instSingleAmount, setInstSingleAmount] = useState(0);
 
   // Account/Card Modal/Form state
   const [showAccountModal, setShowAccountModal] = useState(false);
@@ -3481,9 +3483,11 @@ export default function App() {
                                 {loan.status === 'pendente' && (
                                   <button onClick={() => {
                                     setSelectedLoanForInstallment(loan);
-                                    const computedInst = isAdvanced && schedule.length > 0 ? schedule[0].installment.toFixed(2) : loan.valor.toFixed(2);
-                                    setInstAmount(computedInst);
-                                    setInstDesc(loan.tipo === 'a_pagar' ? `Pagamento Parcela Empréstimo: ${loan.nome}` : `Recebimento Parcela Empréstimo: ${loan.nome}`);
+                                    const computedInst = isAdvanced && schedule.length > 0 ? schedule[0].installment : loan.valor;
+                                    setInstSingleAmount(computedInst);
+                                    setInstQuantity(1);
+                                    setInstAmount(computedInst.toFixed(2));
+                                    setInstDesc(loan.tipo === 'a_pagar' ? `Pagamento Parcela 1 do Empréstimo: ${loan.nome}` : `Recebimento Parcela 1 do Empréstimo: ${loan.nome}`);
                                     setShowInstallmentModal(true);
                                   }} className="loan-btn-action" style={{ background: 'var(--accent)', color: 'white' }}>
                                     {loan.tipo === 'a_pagar' ? 'Lançar Pagamento' : 'Lançar Recebimento'}
@@ -4849,6 +4853,27 @@ export default function App() {
                     <option value="">-- Escolha a Conta --</option>
                     {contas.filter(c => c.tipo !== 'cartao_credito').map(c => (
                       <option key={c.id} value={c.id}>{c.nome} (Saldo: {formatCurrency(c.saldo, c.moeda)})</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Quantidade de Parcelas a Lançar</label>
+                  <select 
+                    className="select-control"
+                    value={instQuantity}
+                    onChange={e => {
+                      const qty = parseInt(e.target.value, 10);
+                      setInstQuantity(qty);
+                      setInstAmount((instSingleAmount * qty).toFixed(2));
+                      setInstDesc(selectedLoanForInstallment.tipo === 'a_pagar' 
+                        ? `Pagamento de ${qty} parcela(s) do Empréstimo: ${selectedLoanForInstallment.nome}` 
+                        : `Recebimento de ${qty} parcela(s) do Empréstimo: ${selectedLoanForInstallment.nome}`
+                      );
+                    }}
+                  >
+                    {Array.from({ length: instSingleAmount > 0 ? Math.max(1, Math.round(selectedLoanForInstallment.valor / instSingleAmount)) : 12 }, (_, i) => i + 1).map(num => (
+                      <option key={num} value={num}>{num} {num === 1 ? 'parcela' : 'parcelas'}</option>
                     ))}
                   </select>
                 </div>
