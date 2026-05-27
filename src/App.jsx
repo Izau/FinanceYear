@@ -1379,6 +1379,33 @@ export default function App() {
     }
   };
 
+  const handleReverseInstallment = async (loanId, installmentNumber) => {
+    if (!window.confirm(`Deseja realmente desmarcar e estornar o pagamento da Parcela ${installmentNumber}? Isso excluirá a transação financeira correspondente e ajustará o saldo da conta.`)) {
+      return;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/emprestimos/${loanId}/estornar`, {
+        method: 'POST'
+      });
+
+      if (!res.ok) {
+        const errData = await res.json();
+        throw new Error(errData.error || 'Erro ao estornar parcela');
+      }
+
+      showToast('Pagamento da parcela estornado com sucesso!');
+      setShowInstallmentModal(false);
+      setSelectedLoanForInstallment(null);
+      setInstAmount('');
+      setInstDesc('');
+      fetchDashboardData();
+      triggerSyncSim();
+    } catch (err) {
+      showToast(err.message || 'Erro ao estornar parcela.');
+    }
+  };
+
   // Advanced Loan mathematical formulas (Central Bank rules)
   const calculateAmortization = useCallback((principal, monthlyRate, months, amortType, iof = 0, seguro = 0) => {
     const PV = principal + iof + seguro;
@@ -4897,13 +4924,40 @@ export default function App() {
                         const isSelected = selectedPendingIndexes.includes(idx);
                         
                         if (isPaid) {
+                          const isLastPaid = idx === paidCount - 1;
                           return (
-                            <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '6px 8px', background: 'rgba(46, 204, 113, 0.05)', borderRadius: '6px', border: '1px solid rgba(46, 204, 113, 0.1)' }}>
-                              <input type="checkbox" checked disabled style={{ accentColor: '#2ecc71', cursor: 'not-allowed', width: '15px', height: '15px' }} />
-                              <span style={{ textDecoration: 'line-through', fontSize: '12px', color: '#2ecc71', opacity: 0.8, fontWeight: 'bold' }}>
+                            <label key={idx} style={{ 
+                              display: 'flex', 
+                              alignItems: 'center', 
+                              gap: '10px', 
+                              padding: '6px 8px', 
+                              background: 'rgba(46, 204, 113, 0.05)', 
+                              borderRadius: '6px', 
+                              border: '1px solid rgba(46, 204, 113, 0.1)',
+                              cursor: isLastPaid ? 'pointer' : 'not-allowed',
+                              opacity: isLastPaid ? 1 : 0.6
+                            }}>
+                              <input 
+                                type="checkbox" 
+                                checked={true} 
+                                disabled={!isLastPaid} 
+                                onChange={(e) => {
+                                  if (isLastPaid && !e.target.checked) {
+                                    handleReverseInstallment(selectedLoanForInstallment.id, idx + 1);
+                                  }
+                                }}
+                                style={{ accentColor: '#2ecc71', cursor: isLastPaid ? 'pointer' : 'not-allowed', width: '15px', height: '15px' }} 
+                              />
+                              <span style={{ 
+                                textDecoration: isLastPaid ? 'none' : 'line-through', 
+                                fontSize: '12px', 
+                                color: '#2ecc71', 
+                                fontWeight: 'bold' 
+                              }}>
                                 Parcela {idx + 1} de {selectedLoanForInstallment.prazo_meses} - Paga ({formatCurrency(instSingleAmount)})
+                                {isLastPaid && <span style={{ marginLeft: '8px', fontSize: '9px', padding: '2px 6px', background: 'rgba(231, 76, 60, 0.2)', color: '#e74c3c', borderRadius: '4px', textTransform: 'uppercase', fontWeight: 'bold' }}>Desmarcar p/ Estornar</span>}
                               </span>
-                            </div>
+                            </label>
                           );
                         } else {
                           return (

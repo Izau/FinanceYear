@@ -1501,6 +1501,110 @@ app.post('/api/emprestimos/:id/parcela', async (req, res) => {
   });
 });
 
+// 5.5.1. Estornar (Reverse) last installment payment of a loan
+app.post('/api/emprestimos/:id/estornar', async (req, res) => {
+  const { id } = req.params;
+
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.serialize(() => {
+        db.run('BEGIN TRANSACTION');
+
+        // Fetch loan details first
+        db.get('SELECT * FROM emprestimos WHERE id = ?', [id], (err, loan) => {
+          if (err) {
+            db.run('ROLLBACK');
+            res.status(500).json({ error: err.message });
+            return resolve();
+          }
+
+          if (!loan) {
+            db.run('ROLLBACK');
+            res.status(404).json({ error: 'Empréstimo não encontrado' });
+            return resolve();
+          }
+
+          const descPattern = `%Empréstimo: ${loan.nome}%`;
+
+          // Find the most recent transaction for this loan
+          db.get(
+            'SELECT * FROM transacoes WHERE descricao LIKE ? ORDER BY id DESC LIMIT 1',
+            [descPattern],
+            (txErr, tx) => {
+              if (txErr) {
+                db.run('ROLLBACK');
+                res.status(500).json({ error: txErr.message });
+                return resolve();
+              }
+
+              if (!tx) {
+                db.run('ROLLBACK');
+                res.status(400).json({ error: 'Nenhuma transação de pagamento encontrada para estornar.' });
+                return resolve();
+              }
+
+              // Calculate refund change
+              const balRefund = tx.tipo === 'receita' ? -tx.valor : tx.valor;
+
+              // Refund the account balance
+              db.run(
+                'UPDATE contas SET saldo = saldo + ? WHERE id = ?',
+                [balRefund, tx.conta_id],
+                (accErr) => {
+                  if (accErr) {
+                    db.run('ROLLBACK');
+                    res.status(500).json({ error: accErr.message });
+                    return resolve();
+                  }
+
+                  // Delete the transaction
+                  db.run(
+                    'DELETE FROM transacoes WHERE id = ?',
+                    [tx.id],
+                    (delErr) => {
+                      if (delErr) {
+                        db.run('ROLLBACK');
+                        res.status(500).json({ error: delErr.message });
+                        return resolve();
+                      }
+
+                      // Restore the loan remaining balance
+                      const newValor = loan.valor + tx.valor;
+                      const newStatus = 'pendente';
+
+                      db.run(
+                        'UPDATE emprestimos SET valor = ?, status = ? WHERE id = ?',
+                        [newValor, newStatus, id],
+                        (loanUpdateErr) => {
+                          if (loanUpdateErr) {
+                            db.run('ROLLBACK');
+                            res.status(500).json({ error: loanUpdateErr.message });
+                            return resolve();
+                          }
+
+                          db.run('COMMIT', (commitErr) => {
+                            if (commitErr) {
+                              db.run('ROLLBACK');
+                              res.status(500).json({ error: commitErr.message });
+                            } else {
+                              res.json({ message: 'Estorno realizado com sucesso!', newValor, status: newStatus });
+                            }
+                            resolve();
+                          });
+                        }
+                      );
+                    }
+                  );
+                }
+              );
+            }
+          );
+        });
+      });
+    });
+  });
+});
+
 // 5.6. Delete Loan with transaction cleanup and balance reversal
 app.delete('/api/emprestimos/:id', async (req, res) => {
   const { id } = req.params;
