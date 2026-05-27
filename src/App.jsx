@@ -27,7 +27,12 @@ import {
   Wifi,
   WifiOff,
   Pencil,
-  Calendar
+  Settings,
+  Calendar,
+  Cloud,
+  CloudOff,
+  ShieldCheck,
+  Info
 } from 'lucide-react';
 import './App.css';
 
@@ -51,10 +56,10 @@ const IconMap = {
 };
 
 // Formatting utilities
-const formatCurrency = (value) => {
+const formatCurrency = (value, currencyCode = 'BRL') => {
   return new Intl.NumberFormat('pt-BR', {
     style: 'currency',
-    currency: 'BRL'
+    currency: currencyCode || 'BRL'
   }).format(value);
 };
 
@@ -96,6 +101,19 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState('');
   const [syncStatus, setSyncStatus] = useState('local'); // 'local', 'syncing', 'synced'
   const [loading, setLoading] = useState(true);
+
+  // Google Drive Sync States
+  const [syncConfig, setSyncConfig] = useState({
+    client_id: '',
+    has_secret: false,
+    has_token: false,
+    sync_enabled: false,
+    last_sync_time: ''
+  });
+  const [clientIdInput, setClientIdInput] = useState('');
+  const [clientSecretInput, setClientSecretInput] = useState('');
+  const [syncActionMsg, setSyncActionMsg] = useState('');
+  const [syncErrorMsg, setSyncErrorMsg] = useState('');
 
   // Offline First Simulation State
   const [simulateOffline, setSimulateOffline] = useState(false);
@@ -188,9 +206,44 @@ export default function App() {
   const [accColor, setAccColor] = useState('#820ad1');
   const [accDiaFechamento, setAccDiaFechamento] = useState('15');
   const [editingAccount, setEditingAccount] = useState(null);
+  const [accMoeda, setAccMoeda] = useState('BRL');
+  const [accCambioManual, setAccCambioManual] = useState('');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [exchangeRates, setExchangeRates] = useState({ BRL: 1.0, USD: 5.25, EUR: 5.70, GBP: 6.65, ARS: 0.006, CLP: 0.0058, UYU: 0.135 });
   const [editingTransaction, setEditingTransaction] = useState(null);
   const [showNewCategoryInput, setShowNewCategoryInput] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [newCategoryClass, setNewCategoryClass] = useState('variavel');
+
+  // States for Invoice Payment and Bank Reconciliation Modal
+  const [showPayFaturaModal, setShowPayFaturaModal] = useState(false);
+  const [payFaturaKey, setPayFaturaKey] = useState('');
+  const [payFaturaCardId, setPayFaturaCardId] = useState('');
+  const [payFaturaAccountId, setPayFaturaAccountId] = useState('');
+
+  // Financial Goals & 50-30-20 Projections States
+  const [metas, setMetas] = useState([]);
+  const [configuracoes, setConfiguracoes] = useState({ renda_mensal: '5000' });
+  
+  // Custom Modal for Goals
+  const [showMetaModal, setShowMetaModal] = useState(false);
+  const [editingMeta, setEditingMeta] = useState(null);
+  const [metaNome, setMetaNome] = useState('');
+  const [metaValorAlvo, setMetaValorAlvo] = useState('');
+  const [metaValorAlocado, setMetaValorAlocado] = useState('');
+  const [metaPrazo, setMetaPrazo] = useState('');
+  const [metaCor, setMetaCor] = useState('#3b82f6');
+  const [metaDescricao, setMetaDescricao] = useState('');
+
+  // Allocation Modal for Goals
+  const [showAllocationModal, setShowAllocationModal] = useState(false);
+  const [selectedAllocationMeta, setSelectedAllocationMeta] = useState(null);
+  const [allocationAmount, setAllocationAmount] = useState('');
+  const [allocationType, setAllocationType] = useState('alocar');
+
+  // Budget Config Modal
+  const [showBudgetConfigModal, setShowBudgetConfigModal] = useState(false);
+  const [monthlyIncomeInput, setMonthlyIncomeInput] = useState('5000');
 
   // Bulk Edit State
   const [selectedTransactions, setSelectedTransactions] = useState([]);
@@ -242,6 +295,14 @@ export default function App() {
       setContas(data.contas);
       setCategorias(data.categorias);
       setEmprestimos(data.emprestimos);
+      if (data.metas) setMetas(data.metas);
+      if (data.rates) setExchangeRates(data.rates);
+      if (data.configuracoes) {
+        setConfiguracoes(data.configuracoes);
+        if (data.configuracoes.renda_mensal) {
+          setMonthlyIncomeInput(data.configuracoes.renda_mensal);
+        }
+      }
       setLoading(false);
 
       // Default account select if empty
@@ -254,9 +315,140 @@ export default function App() {
     }
   };
 
+  const fetchSyncConfig = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/sync/config`);
+      if (res.ok) {
+        const data = await res.json();
+        setSyncConfig(data);
+        if (data.client_id) setClientIdInput(data.client_id);
+      }
+    } catch (e) {
+      console.error('Error fetching sync config:', e);
+    }
+  };
+
+  const handleSaveSyncSettings = async (e) => {
+    e.preventDefault();
+    setSyncActionMsg('Salvando configurações...');
+    setSyncErrorMsg('');
+    try {
+      const res = await fetch(`${API_BASE}/sync/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: clientIdInput,
+          client_secret: clientSecretInput,
+          sync_enabled: syncConfig.sync_enabled
+        })
+      });
+      if (!res.ok) throw new Error('Erro ao salvar no servidor.');
+      
+      setSyncActionMsg('Configurações salvas localmente! Agora você pode autenticar com o Google.');
+      fetchSyncConfig();
+    } catch (err) {
+      setSyncErrorMsg(err.message);
+      setSyncActionMsg('');
+    }
+  };
+
+  const handleToggleSyncEnabled = async (enabled) => {
+    try {
+      await fetch(`${API_BASE}/sync/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sync_enabled: enabled })
+      });
+      setSyncConfig(prev => ({ ...prev, sync_enabled: enabled }));
+      showToast(enabled ? 'Sincronização em nuvem ativada!' : 'Sincronização em nuvem desativada.');
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleConnectGoogleDrive = async () => {
+    setSyncErrorMsg('');
+    try {
+      const res = await fetch(`${API_BASE}/sync/auth-url`);
+      if (!res.ok) {
+        const errData = await res.json();
+        throw new Error(errData.error || 'Erro ao gerar URL de autorização.');
+      }
+      const data = await res.json();
+      if (data.url) {
+        window.location.href = data.url;
+      }
+    } catch (err) {
+      setSyncErrorMsg(err.message);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    if (isSyncing) return;
+    setIsSyncing(true);
+    setSyncActionMsg('Fazendo backup no Google Drive...');
+    setSyncErrorMsg('');
+    try {
+      const res = await fetch(`${API_BASE}/sync/now`, { method: 'POST' });
+      if (!res.ok) {
+        const errData = await res.json();
+        throw new Error(errData.error || 'Falha ao sincronizar.');
+      }
+      const data = await res.json();
+      showToast('✓ Sincronização concluída com sucesso!');
+      setSyncActionMsg(data.message || 'Backup concluído com sucesso!');
+      fetchSyncConfig();
+    } catch (err) {
+      setSyncErrorMsg(err.message);
+      setSyncActionMsg('');
+      showToast(`⚠️ Erro no backup: ${err.message}`);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleRestoreNow = async () => {
+    if (isSyncing) return;
+    if (!window.confirm('ATENÇÃO: Isso irá substituir TODAS as suas transações, contas e metas locais pelo backup do seu Google Drive. Tem certeza que deseja continuar?')) {
+      return;
+    }
+    setIsSyncing(true);
+    setSyncActionMsg('Restaurando do Google Drive e reconectando banco...');
+    setSyncErrorMsg('');
+    try {
+      const res = await fetch(`${API_BASE}/sync/restore`, { method: 'POST' });
+      if (!res.ok) {
+        const errData = await res.json();
+        throw new Error(errData.error || 'Falha ao restaurar.');
+      }
+      const data = await res.json();
+      showToast('✓ Banco de dados restaurado com sucesso!');
+      setSyncActionMsg(data.message || 'Restauração concluída!');
+      
+      // Delay fetchDashboardData slightly to guarantee SQL connections are stable
+      await new Promise(r => setTimeout(r, 500));
+      await fetchDashboardData();
+      fetchSyncConfig();
+    } catch (err) {
+      setSyncErrorMsg(err.message);
+      setSyncActionMsg('');
+      showToast(`⚠️ Erro ao restaurar: ${err.message}`);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   // Initial load
   useEffect(() => {
     fetchDashboardData();
+    fetchSyncConfig();
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('sync_auth') === 'success') {
+      showToast('🎉 Google Drive conectado com sucesso!');
+      setActiveTab('sync');
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
   }, []);
 
   // Save offline queue to localStorage
@@ -365,6 +557,28 @@ export default function App() {
     }
   };
 
+  // Automatically calculate next credit card invoice month based on transaction date and card closing day
+  useEffect(() => {
+    if (!selectedAccountId) return;
+    const account = contas.find(c => c.id.toString() === selectedAccountId);
+    if (account && account.tipo === 'cartao_credito') {
+      const diaFechamento = account.dia_fechamento || 15;
+      if (txDate) {
+        const [year, month, day] = txDate.split('-').map(Number);
+        let faturaMonth = month;
+        let faturaYear = year;
+        if (day > diaFechamento) {
+          faturaMonth += 1;
+          if (faturaMonth > 12) {
+            faturaMonth = 1;
+            faturaYear += 1;
+          }
+        }
+        setFaturaMesAno(`${faturaYear}-${String(faturaMonth).padStart(2, '0')}`);
+      }
+    }
+  }, [txDate, selectedAccountId, contas]);
+
   // Reset database back to defaults
   const resetDatabase = async () => {
     if (confirm('Deseja apagar todos os dados e restaurar o estado padrão? Isso apagará suas alterações.')) {
@@ -436,6 +650,7 @@ export default function App() {
           partFatura = `${fYearStr}-${fMonthStr}`;
         }
 
+        const txMoeda = selectedAccount ? selectedAccount.moeda || 'BRL' : 'BRL';
         txListToCreate.push({
           valor: partValue,
           tipo: txType,
@@ -444,10 +659,12 @@ export default function App() {
           descricao: `${txDescription || 'Lançamento Rápido'} (Parcela ${i}/${N})`,
           conta_id: accId,
           tag: tag,
-          fatura_mes_ano: partFatura
+          fatura_mes_ano: partFatura,
+          moeda: txMoeda
         });
       }
     } else {
+      const txMoeda = selectedAccount ? selectedAccount.moeda || 'BRL' : 'BRL';
       txListToCreate.push({
         valor: numericValue,
         tipo: txType,
@@ -456,7 +673,8 @@ export default function App() {
         descricao: txDescription || 'Lançamento Rápido',
         conta_id: accId,
         tag: tag,
-        fatura_mes_ano: isCreditCard ? faturaMesAno : null
+        fatura_mes_ano: isCreditCard ? faturaMesAno : null,
+        moeda: txMoeda
       });
     }
 
@@ -689,7 +907,7 @@ export default function App() {
 
     const totalDebt = renegSelectedCards.reduce((sum, cardId) => {
       const card = contas.find(c => c.id === parseInt(cardId));
-      return sum + Math.abs(card ? card.saldo : 0);
+      return sum + getCardDebt(card);
     }, 0);
 
     if (totalDebt <= 0) {
@@ -718,7 +936,7 @@ export default function App() {
       is_consignado: 0,
       renegociacao_dividas_origem: renegSelectedCards.map(cid => {
         const card = contas.find(c => c.id === parseInt(cid));
-        return { id: cid, nome: card ? card.nome : cid, valor: Math.abs(card ? card.saldo : 0) };
+        return { id: cid, nome: card ? card.nome : cid, valor: getCardDebt(card) };
       }),
       data_contratacao: new Date().toISOString().split('T')[0]
     };
@@ -727,17 +945,28 @@ export default function App() {
     if (success) {
       for (const cardId of renegSelectedCards) {
         try {
-          await fetch(`${API_BASE}/contas/${cardId}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              nome: contas.find(c => c.id === parseInt(cardId)).nome,
-              tipo: contas.find(c => c.id === parseInt(cardId)).tipo,
-              saldo: 0.00,
-              limite: contas.find(c => c.id === parseInt(cardId)).limite,
-              cor: contas.find(c => c.id === parseInt(cardId)).cor
-            })
-          });
+          const card = contas.find(c => c.id === parseInt(cardId));
+          if (card) {
+            if (card.tipo === 'cartao_credito') {
+              // Mark all card transactions as paid
+              await fetch(`${API_BASE}/transacoes/conta/${cardId}/pagar-todas`, {
+                method: 'POST'
+              });
+            } else {
+              // For standard accounts, reset balance to 0.00
+              await fetch(`${API_BASE}/contas/${cardId}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  nome: card.nome,
+                  tipo: card.tipo,
+                  saldo: 0.00,
+                  limite: card.limite,
+                  cor: card.cor
+                })
+              });
+            }
+          }
         } catch (e) {
           console.error(e);
         }
@@ -745,6 +974,139 @@ export default function App() {
       setRenegSelectedCards([]);
       setLoanSubTab('contratos');
     }
+  };
+
+  // Financial Goals Handlers
+  const handleCreateOrUpdateMeta = async (e) => {
+    e.preventDefault();
+    if (!metaNome || !metaValorAlvo) {
+      showToast('Por favor, preencha o Nome e o Valor Alvo.');
+      return;
+    }
+    const payload = {
+      nome: metaNome,
+      valor_alvo: parseFloat(metaValorAlvo),
+      valor_alocado: parseFloat(metaValorAlocado || 0),
+      prazo: metaPrazo,
+      cor: metaCor,
+      descricao: metaDescricao
+    };
+    try {
+      let res;
+      if (editingMeta) {
+        res = await fetch(`${API_BASE}/metas/${editingMeta.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      } else {
+        res = await fetch(`${API_BASE}/metas`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      }
+      if (!res.ok) throw new Error();
+      showToast(editingMeta ? 'Objetivo atualizado com sucesso!' : 'Novo objetivo criado com sucesso!');
+      setShowMetaModal(false);
+      setEditingMeta(null);
+      setMetaNome('');
+      setMetaValorAlvo('');
+      setMetaValorAlocado('');
+      setMetaPrazo('');
+      setMetaCor('#3b82f6');
+      setMetaDescricao('');
+      fetchDashboardData();
+      triggerSyncSim();
+    } catch (err) {
+      showToast('Erro ao salvar objetivo.');
+    }
+  };
+
+  const handleDeleteMeta = (id, nome) => {
+    showConfirm(
+      'Excluir Objetivo',
+      `Deseja realmente excluir o objetivo "${nome}" permanentemente?`,
+      async () => {
+        try {
+          const res = await fetch(`${API_BASE}/metas/${id}`, { method: 'DELETE' });
+          if (!res.ok) throw new Error();
+          showToast('Objetivo excluído com sucesso!');
+          fetchDashboardData();
+          triggerSyncSim();
+        } catch (err) {
+          showToast('Erro ao excluir objetivo.');
+        }
+      }
+    );
+  };
+
+  const handleAllocationSubmit = async (e) => {
+    e.preventDefault();
+    if (!allocationAmount || !selectedAllocationMeta) return;
+    const numVal = parseFloat(allocationAmount);
+    if (isNaN(numVal) || numVal <= 0) {
+      showToast('Valor de alocação inválido.');
+      return;
+    }
+    const finalVal = allocationType === 'alocar' ? numVal : -numVal;
+    
+    if (allocationType === 'alocar' && numVal > metrics.saldoDisponivel) {
+      if (!confirm(`O valor de alocação (${formatCurrency(numVal)}) é maior do que o seu Saldo Disponível em conta correntes (${formatCurrency(metrics.saldoDisponivel)}). Deseja alocar assim mesmo?`)) {
+        return;
+      }
+    }
+    
+    try {
+      const res = await fetch(`${API_BASE}/metas/${selectedAllocationMeta.id}/alocar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ valor: finalVal })
+      });
+      if (!res.ok) throw new Error();
+      showToast(allocationType === 'alocar' ? 'Recursos alocados com sucesso!' : 'Recursos resgatados com sucesso!');
+      setShowAllocationModal(false);
+      setSelectedAllocationMeta(null);
+      setAllocationAmount('');
+      fetchDashboardData();
+      triggerSyncSim();
+    } catch (err) {
+      showToast('Erro ao alocar recursos.');
+    }
+  };
+
+  const handleBudgetConfigSubmit = async (e) => {
+    e.preventDefault();
+    const val = parseFloat(monthlyIncomeInput);
+    if (isNaN(val) || val <= 0) {
+      showToast('Por favor, informe uma renda líquida válida.');
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/configuracoes`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chave: 'renda_mensal', valor: String(val) })
+      });
+      if (!res.ok) throw new Error();
+      showToast('Configurações de orçamento salvas com sucesso!');
+      setShowBudgetConfigModal(false);
+      fetchDashboardData();
+      triggerSyncSim();
+    } catch (err) {
+      showToast('Erro ao salvar configurações.');
+    }
+  };
+
+  const handleStartEditMeta = (meta) => {
+    setEditingMeta(meta);
+    setMetaNome(meta.nome);
+    setMetaValorAlvo(meta.valor_alvo.toString());
+    setMetaValorAlocado(meta.valor_alocado.toString());
+    setMetaPrazo(meta.prazo || '');
+    setMetaCor(meta.cor || '#3b82f6');
+    setMetaDescricao(meta.descricao || '');
+    setShowMetaModal(true);
   };
 
   // Add/Edit Account/Card submit
@@ -762,7 +1124,9 @@ export default function App() {
       saldo: accType === 'cartao_credito' ? 0.0 : (parseFloat(accBalance) || 0.0),
       limite: accType === 'cartao_credito' ? (parseFloat(accLimit) || 0.0) : 0.0,
       cor: accColor,
-      dia_fechamento: accType === 'cartao_credito' ? parseInt(accDiaFechamento) || 15 : null
+      dia_fechamento: accType === 'cartao_credito' ? parseInt(accDiaFechamento) || 15 : null,
+      moeda: accMoeda,
+      cambio_manual: accMoeda !== 'BRL' && accCambioManual ? parseFloat(accCambioManual) : null
     };
 
     try {
@@ -785,6 +1149,8 @@ export default function App() {
       setAccLimit('');
       setAccColor('#820ad1');
       setAccDiaFechamento('15');
+      setAccMoeda('BRL');
+      setAccCambioManual('');
       setEditingAccount(null);
       setShowAccountModal(false);
     } catch (err) {
@@ -814,13 +1180,15 @@ export default function App() {
           nome,
           icone: 'HelpCircle',
           cor: randomColor,
-          keywords: ''
+          keywords: '',
+          class_503020: newCategoryClass
         })
       });
       if (!res.ok) throw new Error();
       showToast(`Categoria "${nome}" criada com sucesso!`);
       setShowNewCategoryInput(false);
       setNewCategoryName('');
+      setNewCategoryClass('variavel');
       
       const dashboardRes = await fetch(`${API_BASE}/dashboard`);
       if (dashboardRes.ok) {
@@ -829,6 +1197,8 @@ export default function App() {
         setContas(data.contas);
         setCategorias(data.categorias);
         setEmprestimos(data.emprestimos);
+        if (data.metas) setMetas(data.metas);
+        if (data.configuracoes) setConfiguracoes(data.configuracoes);
         
         const newCatObj = data.categorias.find(c => c.nome.toLowerCase() === nome.toLowerCase());
         if (newCatObj) {
@@ -848,6 +1218,8 @@ export default function App() {
     setAccLimit(account.tipo === 'cartao_credito' ? account.limite.toString() : '');
     setAccColor(account.cor);
     setAccDiaFechamento(account.dia_fechamento ? account.dia_fechamento.toString() : '15');
+    setAccMoeda(account.moeda || 'BRL');
+    setAccCambioManual(account.cambio_manual !== undefined && account.cambio_manual !== null ? account.cambio_manual.toString() : '');
     setShowAccountModal(true);
   };
 
@@ -857,6 +1229,8 @@ export default function App() {
     setAccLimit('');
     setAccColor('#820ad1');
     setAccDiaFechamento('15');
+    setAccMoeda('BRL');
+    setAccCambioManual('');
     setEditingAccount(null);
     setShowAccountModal(false);
   };
@@ -1160,41 +1534,51 @@ export default function App() {
     }
   };
 
-  // Mark all transactions of a credit card invoice as paid
+  // Open the custom Invoice Payment & Bank Reconciliation Modal
   const payFatura = (faturaKey) => {
-    const [yr, mn] = faturaKey.split('-');
-    const months = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
-    const label = `${months[parseInt(mn, 10) - 1]} de ${yr}`;
-
+    setPayFaturaKey(faturaKey);
     const acc = filterAccount ? contas.find(c => c.id === parseInt(filterAccount)) : null;
-    const confirmMessage = acc
-      ? `Deseja marcar TODOS os lançamentos da fatura de ${label} da conta "${acc.nome}" como PAGO?`
-      : `Deseja marcar TODOS os lançamentos de faturas de ${label} de TODAS as contas como PAGO?`;
-
-    showConfirm(
-      'Pagar Fatura',
-      confirmMessage,
-      async () => {
-        try {
-          const accountsToPay = acc ? [acc.id] : contas.filter(c => c.tipo === 'cartao_credito').map(c => c.id);
-          
-          for (const accId of accountsToPay) {
-            const res = await fetch(`${API_BASE}/transacoes/fatura/pagar`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ conta_id: accId, fatura_mes_ano: faturaKey })
-            });
-            if (!res.ok) throw new Error();
-          }
-
-          showToast('Fatura marcada como PAGA com sucesso!');
-          fetchDashboardData();
-          triggerSyncSim();
-        } catch (err) {
-          showToast('Erro ao realizar pagamento da fatura.');
-        }
+    if (acc && acc.tipo === 'cartao_credito') {
+      setPayFaturaCardId(acc.id.toString());
+    } else {
+      const cards = contas.filter(c => c.tipo === 'cartao_credito');
+      if (cards.length > 0) {
+        setPayFaturaCardId(cards[0].id.toString());
+      } else {
+        setPayFaturaCardId('');
       }
-    );
+    }
+    const standardAccounts = contas.filter(c => c.tipo !== 'cartao_credito');
+    if (standardAccounts.length > 0) {
+      setPayFaturaAccountId(standardAccounts[0].id.toString());
+    } else {
+      setPayFaturaAccountId('');
+    }
+    setShowPayFaturaModal(true);
+  };
+
+  // Perform invoice payment and bank reconciliation API call
+  const handleConfirmPayFatura = async () => {
+    if (!payFaturaCardId || !payFaturaKey) return;
+    try {
+      const res = await fetch(`${API_BASE}/transacoes/fatura/pagar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conta_id: parseInt(payFaturaCardId),
+          fatura_mes_ano: payFaturaKey,
+          pagar_com_conta_id: payFaturaAccountId ? parseInt(payFaturaAccountId) : null
+        })
+      });
+      if (!res.ok) throw new Error();
+      
+      showToast('Fatura paga e conciliação realizada com sucesso!');
+      setShowPayFaturaModal(false);
+      fetchDashboardData();
+      triggerSyncSim();
+    } catch (err) {
+      showToast('Erro ao realizar o pagamento e conciliação da fatura.');
+    }
   };
 
   // Delete transaction
@@ -1269,46 +1653,43 @@ export default function App() {
     let saldoDisponivel = 0;
     let dividaCartao = 0;
 
-    transacoes.forEach(t => {
-      if (t.data <= todayStr) {
-        if (t.tipo === 'receita') receitaTotal += t.valor;
-        else receitaTotal -= t.valor; // Wait, let's accumulate expenses separately
-      }
-    });
-
-    // Let's recalculate accurately based on transaction history
-    let recSum = 0;
-    let desSum = 0;
-    transacoes.forEach(t => {
-      // Let's filter accurate baseline
-      const todayStr = new Date().toISOString().split('T')[0];
-      if (t.data <= todayStr) {
-        if (t.tipo === 'receita') recSum += t.valor;
-        else desSum += t.valor;
-      }
-    });
-
+    // Calculate saldoDisponivel from standard accounts converted to BRL
     contas.forEach(c => {
-      if (c.tipo === 'cartao_credito') {
-        if (c.saldo < 0) dividaCartao += Math.abs(c.saldo);
-      } else {
-        saldoDisponivel += c.saldo;
+      if (c.tipo !== 'cartao_credito') {
+        const rate = c.cambio_manual || exchangeRates[c.moeda || 'BRL'] || 1.0;
+        saldoDisponivel += c.saldo * rate;
       }
     });
+
+    // Calculate credit card debt dynamically based on unpaid transactions (paga === 0) converted to BRL
+    let totalUnpaidCardDebt = 0;
+    transacoes.forEach(t => {
+      if (t.paga === 0) {
+        const c = contas.find(acc => acc.id === t.conta_id);
+        if (c && c.tipo === 'cartao_credito') {
+          const tVal = t.tipo === 'despesa' ? t.valor : -t.valor;
+          const rate = (c && c.cambio_manual) || exchangeRates[t.moeda || c.moeda || 'BRL'] || 1.0;
+          totalUnpaidCardDebt += tVal * rate;
+        }
+      }
+    });
+    dividaCartao = Math.max(0, totalUnpaidCardDebt);
 
     let parcelasAVencer = 0;
     const currentRealMonth = new Date().toISOString().substring(0, 7);
     const creditCardIds = new Set(contas.filter(c => c.tipo === 'cartao_credito').map(c => c.id));
 
     transacoes.forEach(t => {
-      if (creditCardIds.has(t.conta_id)) {
+      if (creditCardIds.has(t.conta_id) && t.paga === 0) {
+        const c = contas.find(acc => acc.id === t.conta_id);
+        const rate = (c && c.cambio_manual) || exchangeRates[t.moeda || (c ? c.moeda : 'BRL') || 'BRL'] || 1.0;
         if (t.tipo === 'despesa') {
           if (t.fatura_mes_ano && t.fatura_mes_ano > currentRealMonth) {
-            parcelasAVencer += t.valor;
+            parcelasAVencer += t.valor * rate;
           }
         } else if (t.tipo === 'receita') {
           if (t.fatura_mes_ano && t.fatura_mes_ano > currentRealMonth) {
-            parcelasAVencer -= t.valor;
+            parcelasAVencer -= t.valor * rate;
           }
         }
       }
@@ -1326,7 +1707,7 @@ export default function App() {
     });
 
     return {
-      saldoGeral: recSum - desSum,
+      saldoGeral: saldoDisponivel - dividaCartao + aReceber - aPagar,
       saldoDisponivel,
       dividaCartao,
       parcelasAVencer: netParcelasAVencer + aPagar,
@@ -1336,7 +1717,19 @@ export default function App() {
       totalAReceber: aReceber,
       totalAPagar: aPagar
     };
-  }, [transacoes, contas, emprestimos]);
+  }, [transacoes, contas, emprestimos, exchangeRates]);
+
+  // Helper to calculate outstanding debt of a card dynamically based on unpaid transactions
+  const getCardDebt = useCallback((card) => {
+    if (!card) return 0;
+    if (card.tipo === 'cartao_credito') {
+      const unpaidSum = transacoes
+        .filter(t => t.conta_id === card.id && t.paga === 0)
+        .reduce((sum, t) => sum + (t.tipo === 'despesa' ? t.valor : -t.valor), 0);
+      return Math.max(0, unpaidSum);
+    }
+    return Math.abs(card.saldo);
+  }, [transacoes]);
 
   // CSV Importer logic
   const handleCsvTextChange = (e) => {
@@ -1503,7 +1896,18 @@ export default function App() {
           if (csvFaturaGlobal) {
             faturaRef = csvFaturaGlobal;
           } else if (date) {
-            faturaRef = date.substring(0, 7);
+            const [year, month, day] = date.split('-').map(Number);
+            const diaFechamento = (acc && acc.dia_fechamento) || 15;
+            let faturaMonth = month;
+            let faturaYear = year;
+            if (day > diaFechamento) {
+              faturaMonth += 1;
+              if (faturaMonth > 12) {
+                faturaMonth = 1;
+                faturaYear += 1;
+              }
+            }
+            faturaRef = `${faturaYear}-${String(faturaMonth).padStart(2, '0')}`;
           }
         }
 
@@ -1745,7 +2149,9 @@ export default function App() {
         <button onClick={() => setActiveTab('transacoes')} className={`nav-tab ${activeTab === 'transacoes' ? 'active' : ''}`}>Transações</button>
         <button onClick={() => setActiveTab('contas')} className={`nav-tab ${activeTab === 'contas' ? 'active' : ''}`}>Contas & Cartões</button>
         <button onClick={() => setActiveTab('emprestimos')} className={`nav-tab ${activeTab === 'emprestimos' ? 'active' : ''}`}>Empréstimos</button>
+        <button onClick={() => setActiveTab('metas')} className={`nav-tab ${activeTab === 'metas' ? 'active' : ''}`}>Orçamentos & Metas</button>
         <button onClick={() => setActiveTab('csv')} className={`nav-tab ${activeTab === 'csv' ? 'active' : ''}`}>Importar Planilha</button>
+        <button onClick={() => setActiveTab('sync')} className={`nav-tab ${activeTab === 'sync' ? 'active' : ''}`}>Sincronização Nuvem</button>
       </nav>
 
       {/* Metrics Grid */}
@@ -2205,11 +2611,14 @@ export default function App() {
                     {creditCardsList.map(card => {
                       const currentRealMonth = new Date().toISOString().substring(0, 7);
                       let cardParcelasAVencer = 0;
+                      let totalConsumido = 0;
 
                       transacoes.forEach(t => {
-                        if (t.conta_id === card.id) {
-                          const isFuture = t.fatura_mes_ano && t.fatura_mes_ano > currentRealMonth;
+                        if (t.conta_id === card.id && t.paga === 0) {
                           const tVal = t.tipo === 'despesa' ? t.valor : -t.valor;
+                          totalConsumido += tVal;
+
+                          const isFuture = t.fatura_mes_ano && t.fatura_mes_ano > currentRealMonth;
                           if (isFuture) {
                             cardParcelasAVencer += tVal;
                           }
@@ -2217,7 +2626,7 @@ export default function App() {
                       });
 
                       cardParcelasAVencer = Math.max(0, cardParcelasAVencer);
-                      const totalConsumido = Math.abs(card.saldo);
+                      totalConsumido = Math.max(0, totalConsumido);
                       const cardFaturaAtual = Math.max(0, totalConsumido - cardParcelasAVencer);
                       
                       const percentAtual = Math.min(100, Math.round((cardFaturaAtual / card.limite) * 100)) || 0;
@@ -2523,7 +2932,7 @@ export default function App() {
                       </div>
 
                       <div className={`tx-value ${tx.tipo}`}>
-                        {tx.tipo === 'despesa' ? '-' : '+'}{formatCurrency(tx.valor)}
+                        {tx.tipo === 'despesa' ? '-' : '+'}{formatCurrency(tx.valor, tx.moeda)}
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', marginLeft: '12px' }}>
@@ -2625,7 +3034,18 @@ export default function App() {
                       </div>
                       <div style={{ margin: '14px 0' }}>
                         <p className="card-title">Saldo Disponível</p>
-                        <h3 className="card-value" style={{ color: c.saldo < 0 ? 'var(--danger)' : 'var(--success)' }}>{formatCurrency(c.saldo)}</h3>
+                        <h3 className="card-value" style={{ color: c.saldo < 0 ? 'var(--danger)' : 'var(--success)' }}>
+                          {formatCurrency(c.saldo, c.moeda)}
+                        </h3>
+                        {c.moeda && c.moeda !== 'BRL' && (() => {
+                          const rate = c.cambio_manual || exchangeRates[c.moeda] || 1;
+                          return (
+                            <span style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', display: 'block', marginTop: '2px' }}>
+                              Equivale a {formatCurrency(c.saldo * rate, 'BRL')}
+                              {c.cambio_manual ? ` (Câmbio manual: ${rate.toFixed(4)})` : ''}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
                   ))}
@@ -2658,13 +3078,11 @@ export default function App() {
                     const currentOpenFatura = `${faturaAno}-${String(faturaMes).padStart(2, '0')}`;
                     
                     let calculatedSpending = 0;
-                    transacoes.filter(tx => tx.conta_id === c.id).forEach(tx => {
-                      if (tx.fatura_mes_ano && tx.fatura_mes_ano >= currentOpenFatura) {
-                        if (tx.tipo === 'despesa') {
-                          calculatedSpending += tx.valor;
-                        } else if (tx.tipo === 'receita') {
-                          calculatedSpending -= tx.valor;
-                        }
+                    transacoes.filter(tx => tx.conta_id === c.id && tx.paga === 0).forEach(tx => {
+                      if (tx.tipo === 'despesa') {
+                        calculatedSpending += tx.valor;
+                      } else if (tx.tipo === 'receita') {
+                        calculatedSpending -= tx.valor;
                       }
                     });
                     
@@ -2691,11 +3109,24 @@ export default function App() {
                         </div>
                         <div style={{ margin: '14px 0' }}>
                           <p className="card-title">Limite Disponível</p>
-                          <h3 className="card-value" style={{ color: 'var(--success)' }}>{formatCurrency(availableLimit)}</h3>
+                          <h3 className="card-value" style={{ color: 'var(--success)' }}>
+                            {formatCurrency(availableLimit, c.moeda)}
+                          </h3>
                         </div>
                         <div style={{ margin: '14px 0', opacity: 0.8 }}>
                           <p className="card-title">Saldo Utilizado (Fatura {String(faturaMes).padStart(2, '0')}/{faturaAno} em diante)</p>
-                          <h4 className="card-value" style={{ color: 'var(--danger)', fontSize: '14px' }}>{formatCurrency(spending)}</h4>
+                          <h4 className="card-value" style={{ color: 'var(--danger)', fontSize: '14px' }}>
+                            {formatCurrency(spending, c.moeda)}
+                          </h4>
+                          {c.moeda && c.moeda !== 'BRL' && (() => {
+                            const rate = c.cambio_manual || exchangeRates[c.moeda] || 1;
+                            return (
+                              <span style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', display: 'block', marginTop: '2px' }}>
+                                Fatura em BRL: ~{formatCurrency(spending * rate, 'BRL')}
+                                {c.cambio_manual ? ` (Câmbio manual: ${rate.toFixed(4)})` : ''}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <div className="card-progress-bar-bg" style={{ margin: '10px 0' }}>
                           <div 
@@ -2707,8 +3138,8 @@ export default function App() {
                           />
                         </div>
                         <div className="card-progress-details" style={{ borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '10px' }}>
-                          <span>Limite Total: {formatCurrency(c.limite)}</span>
-                          <span>Disponível: {formatCurrency(c.limite - spending)}</span>
+                          <span>Limite Total: {formatCurrency(c.limite, c.moeda)}</span>
+                          <span>Disponível: {formatCurrency(c.limite - spending, c.moeda)}</span>
                         </div>
                       </div>
                     );
@@ -3140,7 +3571,7 @@ export default function App() {
                           >
                             <option value="">-- Não movimentar saldo (apenas simular) --</option>
                             {contas.filter(c => c.tipo !== 'cartao_credito').map(c => (
-                              <option key={c.id} value={c.id}>{c.nome} (Saldo: {formatCurrency(c.saldo)})</option>
+                              <option key={c.id} value={c.id}>{c.nome} (Saldo: {formatCurrency(c.saldo, c.moeda)})</option>
                             ))}
                           </select>
                         </div>
@@ -3310,11 +3741,11 @@ export default function App() {
                                   />
                                   <span style={{ fontWeight: 'bold', color: 'white' }}>{card.nome}</span>
                                 </div>
-                                <span style={{ color: 'var(--danger)', fontWeight: 'bold' }}>{formatCurrency(Math.abs(card.saldo))}</span>
+                                <span style={{ color: 'var(--danger)', fontWeight: 'bold' }}>{formatCurrency(getCardDebt(card))}</span>
                               </label>
                             );
                           })}
-                          {contas.filter(c => c.tipo === 'cartao_credito' || c.saldo < 0).length === 0 && (
+                          {contas.filter(c => c.tipo === 'cartao_credito' || getCardDebt(c) > 0).length === 0 && (
                             <p className="empty-state">Nenhum cartão ou conta com dívida ativa para consolidar.</p>
                           )}
                         </div>
@@ -3326,7 +3757,7 @@ export default function App() {
                           <h2 style={{ fontSize: '28px', color: 'var(--danger)', margin: '8px 0' }}>
                             {formatCurrency(renegSelectedCards.reduce((sum, cardId) => {
                               const card = contas.find(c => c.id === parseInt(cardId));
-                              return sum + Math.abs(card ? card.saldo : 0);
+                              return sum + getCardDebt(card);
                             }, 0))}
                           </h2>
                         </div>
@@ -3425,6 +3856,236 @@ export default function App() {
             );
           })()}
 
+          {activeTab === 'metas' && (() => {
+            const today = new Date();
+            const currentMonthStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+            const income = parseFloat(configuracoes.renda_mensal || '5000');
+            
+            let spentEssential = 0;
+            let spentVariable = 0;
+            let spentReserve = 0;
+            
+            transacoes.forEach(tx => {
+              if (tx.tipo === 'despesa' && tx.data.startsWith(currentMonthStr)) {
+                const cat = categorias.find(c => c.id === tx.categoria_id);
+                const classification = cat ? cat.class_503020 : 'variavel';
+                
+                if (classification === 'essencial') {
+                  spentEssential += tx.valor;
+                } else if (classification === 'reserva') {
+                  spentReserve += tx.valor;
+                } else {
+                  spentVariable += tx.valor;
+                }
+              }
+            });
+            
+            const limitEssential = income * 0.50;
+            const limitVariable = income * 0.30;
+            const limitReserve = income * 0.20;
+            
+            const pctEssential = Math.min(100, Math.round((spentEssential / limitEssential) * 100)) || 0;
+            const pctVariable = Math.min(100, Math.round((spentVariable / limitVariable) * 100)) || 0;
+            const pctReserve = Math.min(100, Math.round((spentReserve / limitReserve) * 100)) || 0;
+
+            const totalAllocatedToGoals = metas.reduce((sum, m) => sum + m.valor_alocado, 0);
+            
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                <div className="panel">
+                  <div className="panel-header">
+                    <h3 className="panel-title"><Activity size={18} /> Orçamento Regra 50-30-20 ({today.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })})</h3>
+                    <button onClick={() => setShowBudgetConfigModal(true)} className="btn btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 12px', fontSize: '13px' }}>
+                      <Settings size={14} /> Ajustar Renda Líquida
+                    </button>
+                  </div>
+                  
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px', margin: '10px 0' }}>
+                    <div style={{ background: 'rgba(255,255,255,0.02)', padding: '20px', borderRadius: '12px', border: '1.5px solid rgba(81, 207, 102, 0.15)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ color: '#51CF66', fontWeight: 'bold', fontSize: '15px' }}>Necessidades Essenciais (50%)</span>
+                        <span className="card-badge" style={{ background: 'rgba(81, 207, 102, 0.1)', color: '#51CF66' }}>Teto: {formatCurrency(limitEssential)}</span>
+                      </div>
+                      <h3 style={{ fontSize: '24px', fontWeight: 'bold', color: 'white', margin: '4px 0' }}>{formatCurrency(spentEssential)}</h3>
+                      <div className="progress-bar-container" style={{ height: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', overflow: 'hidden' }}>
+                        <div style={{ height: '100%', width: `${pctEssential}%`, background: pctEssential > 90 ? 'var(--danger)' : '#51CF66', transition: 'width 0.3s ease' }}></div>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                        <span>Consumido: {pctEssential}%</span>
+                        <span>Disponível: {formatCurrency(Math.max(0, limitEssential - spentEssential))}</span>
+                      </div>
+                    </div>
+
+                    <div style={{ background: 'rgba(255,255,255,0.02)', padding: '20px', borderRadius: '12px', border: '1.5px solid rgba(255, 146, 43, 0.15)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ color: '#FF922B', fontWeight: 'bold', fontSize: '15px' }}>Desejos e Estilo de Vida (30%)</span>
+                        <span className="card-badge" style={{ background: 'rgba(255, 146, 43, 0.1)', color: '#FF922B' }}>Teto: {formatCurrency(limitVariable)}</span>
+                      </div>
+                      <h3 style={{ fontSize: '24px', fontWeight: 'bold', color: 'white', margin: '4px 0' }}>{formatCurrency(spentVariable)}</h3>
+                      <div className="progress-bar-container" style={{ height: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', overflow: 'hidden' }}>
+                        <div style={{ height: '100%', width: `${pctVariable}%`, background: pctVariable > 90 ? 'var(--danger)' : '#FF922B', transition: 'width 0.3s ease' }}></div>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                        <span>Consumido: {pctVariable}%</span>
+                        <span>Disponível: {formatCurrency(Math.max(0, limitVariable - spentVariable))}</span>
+                      </div>
+                    </div>
+
+                    <div style={{ background: 'rgba(255,255,255,0.02)', padding: '20px', borderRadius: '12px', border: '1.5px solid rgba(132, 94, 247, 0.15)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ color: '#845EF7', fontWeight: 'bold', fontSize: '15px' }}>Reserva & Investimentos (20%)</span>
+                        <span className="card-badge" style={{ background: 'rgba(132, 94, 247, 0.1)', color: '#845EF7' }}>Meta: {formatCurrency(limitReserve)}</span>
+                      </div>
+                      <h3 style={{ fontSize: '24px', fontWeight: 'bold', color: 'white', margin: '4px 0' }}>{formatCurrency(spentReserve)}</h3>
+                      <div className="progress-bar-container" style={{ height: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', overflow: 'hidden' }}>
+                        <div style={{ height: '100%', width: `${pctReserve}%`, background: '#845EF7', transition: 'width 0.3s ease' }}></div>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                        <span>Investido: {pctReserve}%</span>
+                        <span>Meta Restante: {formatCurrency(Math.max(0, limitReserve - spentReserve))}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <p className="card-subtext" style={{ fontSize: '12.5px', marginTop: '12px', padding: '10px', background: 'rgba(255,255,255,0.01)', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.03)' }}>
+                    💡 <strong>O que é o Método 50-30-20?</strong> É uma regra simples de planejamento financeiro pessoal. A sua renda líquida mensal ({formatCurrency(income)}) é dividida mentalmente de forma que 50% vá para despesas essenciais (Moradia, Alimentação, Saúde), 30% vá para desejos e estilo de vida (Lazer, Compras) e os 20% restantes sejam alocados em seus objetivos estratégicos, investimentos ou reserva de emergência.
+                  </p>
+                </div>
+
+                <div className="panel">
+                  <div className="panel-header">
+                    <div>
+                      <h3 className="panel-title"><TrendingUp size={18} /> Objetivos Estratégicos & Projeções Financeiras</h3>
+                      <p className="card-subtext" style={{ marginTop: '4px' }}>Separe mentalmente parcelas do seu patrimônio atual ({formatCurrency(metrics.saldoDisponivel)}) para metas de vida específicas.</p>
+                    </div>
+                    <button 
+                      onClick={() => {
+                        setEditingMeta(null);
+                        setMetaNome('');
+                        setMetaValorAlvo('');
+                        setMetaValorAlocado('0');
+                        setMetaPrazo('');
+                        setMetaCor('#3b82f6');
+                        setMetaDescricao('');
+                        setShowMetaModal(true);
+                      }} 
+                      className="btn btn-primary" 
+                      style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <Plus size={16} /> Novo Objetivo
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', background: 'rgba(255,255,255,0.01)', padding: '16px', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.04)', marginBottom: '8px' }}>
+                    <div style={{ flex: 1, minWidth: '180px' }}>
+                      <span className="card-subtext">Patrimônio Líquido Disponível</span>
+                      <h4 style={{ fontSize: '20px', fontWeight: 'bold', color: 'white', marginTop: '4px' }}>{formatCurrency(metrics.saldoDisponivel)}</h4>
+                    </div>
+                    <div style={{ flex: 1, minWidth: '180px' }}>
+                      <span className="card-subtext">Total Alocado para Objetivos</span>
+                      <h4 style={{ fontSize: '20px', fontWeight: 'bold', color: 'var(--accent)', marginTop: '4px' }}>{formatCurrency(totalAllocatedToGoals)}</h4>
+                    </div>
+                    <div style={{ flex: 1, minWidth: '180px' }}>
+                      <span className="card-subtext">Saldo Disponível Livre (Não Alocado)</span>
+                      <h4 style={{ fontSize: '20px', fontWeight: 'bold', color: metrics.saldoDisponivel - totalAllocatedToGoals >= 0 ? 'var(--success)' : 'var(--danger)', marginTop: '4px' }}>
+                        {formatCurrency(metrics.saldoDisponivel - totalAllocatedToGoals)}
+                      </h4>
+                    </div>
+                  </div>
+
+                  {metas.length === 0 ? (
+                    <div className="empty-state" style={{ padding: '40px' }}>
+                      <TrendingUp size={36} style={{ color: 'var(--text-secondary)', marginBottom: '12px', opacity: 0.5 }} />
+                      <p>Nenhum objetivo estratégico cadastrado ainda.</p>
+                      <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Comece criando metas como "Viagem de Fim de Ano", "Independência Financeira" ou "Reserva de Emergência"!</span>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
+                      {metas.map(meta => {
+                        const pctMeta = Math.min(100, Math.round((meta.valor_alocado / meta.valor_alvo) * 100)) || 0;
+                        const isFinished = meta.valor_alocado >= meta.valor_alvo;
+                        
+                        return (
+                          <div 
+                            key={meta.id} 
+                            style={{ 
+                              background: 'rgba(255,255,255,0.01)', 
+                              border: '1px solid rgba(255,255,255,0.05)', 
+                              borderLeft: `4px solid ${meta.cor || '#3b82f6'}`, 
+                              borderRadius: '8px', 
+                              padding: '16px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '12px'
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                              <div>
+                                <h4 style={{ color: 'white', fontWeight: 'bold', fontSize: '16px' }}>{meta.nome}</h4>
+                                {meta.prazo && <span className="tx-date" style={{ fontSize: '11px' }}>Prazo Estimado: {meta.prazo}</span>}
+                              </div>
+                              <div style={{ display: 'flex', gap: '6px' }}>
+                                <button onClick={() => handleStartEditMeta(meta)} className="close-btn" style={{ color: 'var(--text-secondary)' }} title="Editar Objetivo">
+                                  <Pencil size={12} />
+                                </button>
+                                <button onClick={() => handleDeleteMeta(meta.id, meta.nome)} className="close-btn" style={{ color: 'var(--danger)' }} title="Excluir Objetivo">
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            </div>
+
+                            {meta.descricao && <p style={{ fontSize: '12px', color: 'var(--text-secondary)', margin: 0, fontStyle: 'italic' }}>{meta.descricao}</p>}
+
+                            <div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', margin: '4px 0' }}>
+                                <span style={{ color: 'var(--text-secondary)' }}>Alocado: <strong>{formatCurrency(meta.valor_alocado)}</strong></span>
+                                <span style={{ color: 'white' }}>Meta: <strong>{formatCurrency(meta.valor_alvo)}</strong></span>
+                              </div>
+                              <div className="progress-bar-container" style={{ height: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', overflow: 'hidden' }}>
+                                <div style={{ height: '100%', width: `${pctMeta}%`, background: isFinished ? 'var(--success)' : (meta.cor || '#3b82f6'), transition: 'width 0.3s ease' }}></div>
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                                <span>Progresso: {pctMeta}%</span>
+                                <span>Falta: {formatCurrency(Math.max(0, meta.valor_alvo - meta.valor_alocado))}</span>
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                              <button 
+                                onClick={() => {
+                                  setSelectedAllocationMeta(meta);
+                                  setAllocationType('alocar');
+                                  setAllocationAmount('');
+                                  setShowAllocationModal(true);
+                                }}
+                                className="btn btn-secondary" 
+                                style={{ flex: 1, padding: '5px', fontSize: '12px', background: 'rgba(255,255,255,0.03)' }}
+                              >
+                                Alocar Capital
+                              </button>
+                              <button 
+                                onClick={() => {
+                                  setSelectedAllocationMeta(meta);
+                                  setAllocationType('resgatar');
+                                  setAllocationAmount('');
+                                  setShowAllocationModal(true);
+                                }}
+                                className="btn btn-secondary" 
+                                style={{ flex: 1, padding: '5px', fontSize: '12px', background: 'rgba(255,255,255,0.03)' }}
+                              >
+                                Resgatar Capital
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {activeTab === 'csv' && (
             <div className="panel">
               <div className="panel-header">
@@ -3505,6 +4166,220 @@ export default function App() {
               </div>
             </div>
           )}
+
+          {activeTab === 'sync' && (
+            <div className="panel">
+              <div className="panel-header">
+                <h3 className="panel-title"><Cloud size={18} /> Sincronização em Nuvem (Google Drive)</h3>
+                <span className={`badge ${syncConfig.has_token ? 'success' : 'warning'}`}>
+                  {syncConfig.has_token ? '● Conectado ao Google Drive' : '● Desconectado'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                <div style={{
+                  background: 'rgba(255,255,255,0.02)',
+                  border: '1px solid var(--glass-border)',
+                  padding: '20px',
+                  borderRadius: '12px',
+                  display: 'flex',
+                  gap: '16px',
+                  alignItems: 'center'
+                }}>
+                  <div style={{
+                    background: 'rgba(59, 130, 246, 0.1)',
+                    color: 'var(--accent)',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}>
+                    <ShieldCheck size={28} />
+                  </div>
+                  <div>
+                    <h4 style={{ margin: '0 0 4px', fontSize: '15px', color: 'white' }}>Arquitetura Segura Offline-First</h4>
+                    <p className="card-subtext" style={{ margin: 0, lineHeight: '1.4' }}>
+                      Todas as suas movimentações financeiras continuam sendo salvas **instantaneamente local na sua máquina** (através do SQLite), garantindo máxima velocidade mesmo sem internet. Quando online, o sistema faz backups em segundo plano no seu próprio Google Drive, evitando qualquer perda de dados.
+                    </p>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '24px' }}>
+                  
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                    <h4 style={{ margin: '0 0 4px', fontSize: '15px', color: 'var(--accent)', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '8px' }}>
+                      1. Credenciais de API (Google Cloud Console)
+                    </h4>
+                    <p className="card-subtext" style={{ margin: 0 }}>
+                      Para garantir total privacidade dos seus dados, a sincronização roda diretamente sob as suas credenciais gratuitas da Google API.
+                    </p>
+                    
+                    <form onSubmit={handleSaveSyncSettings} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                      <div className="form-group">
+                        <label className="form-label">Google Client ID:</label>
+                        <input
+                          type="text"
+                          className="text-input"
+                          placeholder="Cole o seu Client ID da Google API"
+                          value={clientIdInput}
+                          onChange={e => setClientIdInput(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label">Google Client Secret:</label>
+                        <input
+                          type="password"
+                          className="text-input"
+                          placeholder={syncConfig.has_secret ? '••••••••••••••••••••••••••••' : 'Cole o seu Client Secret'}
+                          value={clientSecretInput}
+                          onChange={e => setClientSecretInput(e.target.value)}
+                        />
+                      </div>
+                      
+                      <button type="submit" className="btn-secondary" style={{ width: '100%' }}>
+                        Salvar Credenciais
+                      </button>
+                    </form>
+
+                    {syncConfig.client_id && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '8px' }}>
+                        <button
+                          onClick={handleConnectGoogleDrive}
+                          className="btn-primary"
+                          style={{
+                            width: '100%',
+                            background: syncConfig.has_token ? 'rgba(16, 185, 129, 0.1)' : 'var(--accent)',
+                            color: syncConfig.has_token ? 'var(--success)' : 'white',
+                            border: syncConfig.has_token ? '1px solid var(--success)' : 'none'
+                          }}
+                        >
+                          <Activity size={18} /> {syncConfig.has_token ? 'Reconectar Conta Google' : 'Conectar Conta Google'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                    <h4 style={{ margin: '0 0 4px', fontSize: '15px', color: 'var(--accent)', borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '8px' }}>
+                      2. Controle de Sincronização
+                    </h4>
+
+                    {syncConfig.has_token ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                        <div style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '16px',
+                          background: 'rgba(255,255,255,0.02)',
+                          borderRadius: '10px',
+                          border: '1px solid var(--glass-border)'
+                        }}>
+                          <div>
+                            <span style={{ fontSize: '14px', fontWeight: 'bold', color: 'white' }}>Backup Automático</span>
+                            <p className="card-subtext" style={{ margin: '2px 0 0' }}>Sincroniza em segundo plano após alterações</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSyncEnabled(!syncConfig.sync_enabled)}
+                            style={{
+                              background: syncConfig.sync_enabled ? 'var(--success)' : 'rgba(255,255,255,0.1)',
+                              border: 'none',
+                              color: 'white',
+                              padding: '6px 14px',
+                              borderRadius: '20px',
+                              fontSize: '12px',
+                              fontWeight: 'bold',
+                              cursor: 'pointer',
+                              transition: 'all 0.2s'
+                            }}
+                          >
+                            {syncConfig.sync_enabled ? 'ATIVADO' : 'DESATIVADO'}
+                          </button>
+                        </div>
+
+                        <div style={{ fontSize: '13px', color: 'var(--text-secondary)', display: 'flex', justifyContent: 'space-between' }}>
+                          <span>Último backup realizado:</span>
+                          <strong style={{ color: 'white' }}>
+                            {syncConfig.last_sync_time ? new Date(syncConfig.last_sync_time).toLocaleString('pt-BR') : 'Nunca realizado'}
+                          </strong>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginTop: '8px' }}>
+                          <button 
+                            onClick={handleSyncNow} 
+                            disabled={isSyncing}
+                            className="btn-secondary" 
+                            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', opacity: isSyncing ? 0.5 : 1, cursor: isSyncing ? 'not-allowed' : 'pointer' }}
+                          >
+                            <RefreshCw size={16} className={isSyncing ? "spin" : ""} /> Backup Agora
+                          </button>
+                          <button 
+                            onClick={handleRestoreNow} 
+                            disabled={isSyncing}
+                            className="btn-secondary" 
+                            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', color: 'var(--danger)', opacity: isSyncing ? 0.5 : 1, cursor: isSyncing ? 'not-allowed' : 'pointer' }}
+                          >
+                            <Download size={16} /> Restaurar Backup
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{
+                        padding: '30px 20px',
+                        textAlign: 'center',
+                        background: 'rgba(255,255,255,0.01)',
+                        border: '1px dashed var(--glass-border)',
+                        borderRadius: '12px',
+                        color: 'var(--text-secondary)'
+                      }}>
+                        <CloudOff size={32} style={{ marginBottom: '10px', color: 'var(--text-secondary)' }} />
+                        <p style={{ margin: '0 0 12px', fontSize: '14px', color: 'white' }}>Nenhuma conta conectada</p>
+                        <p className="card-subtext" style={{ margin: 0 }}>
+                          Configure o Client ID e Client Secret na primeira coluna e faça login com a sua conta do Google Drive para ativar a sincronização em nuvem.
+                        </p>
+                      </div>
+                    )}
+
+                    {syncActionMsg && (
+                      <div className="validation-status-pill success" style={{ marginTop: '12px' }}>
+                        <Check size={16} /> <span>{syncActionMsg}</span>
+                      </div>
+                    )}
+                    {syncErrorMsg && (
+                      <div className="validation-status-pill error" style={{ marginTop: '12px' }}>
+                        <AlertTriangle size={16} /> <span>{syncErrorMsg}</span>
+                      </div>
+                    )}
+
+                    <div style={{
+                      marginTop: '16px',
+                      background: 'rgba(255,255,255,0.01)',
+                      border: '1px solid var(--glass-border)',
+                      borderRadius: '8px',
+                      padding: '16px'
+                    }}>
+                      <h5 style={{ margin: '0 0 10px', fontSize: '13px', color: 'white', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Info size={14} /> Como criar suas credenciais Google (1 minuto):
+                      </h5>
+                      <ol style={{ margin: 0, paddingLeft: '20px', fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '6px', lineHeight: '1.4' }}>
+                        <li>Acesse o <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>Google Cloud Console</a> e crie um projeto novo.</li>
+                        <li>Vá em <strong>API e Serviços</strong> &gt; <strong>Tela de consentimento OAuth</strong>, configure como teste ("Externo") e adicione seu e-mail.</li>
+                        <li>Vá em <strong>Credenciais</strong> &gt; <strong>Criar Credenciais</strong> &gt; <strong>ID do cliente OAuth</strong>. Escolha <strong>Aplicativo da Web</strong>.</li>
+                        <li>Em "Origens JavaScript autorizadas", adicione <code>http://localhost:5173</code> e <code>http://localhost:3001</code>.</li>
+                        <li>Em "URIs de redirecionamento autorizados", adicione <code>http://localhost:3001/api/auth/google/callback</code>.</li>
+                        <li>Copie o Client ID e Client Secret gerados e cole nos campos ao lado!</li>
+                      </ol>
+                    </div>
+
+                  </div>
+
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -3525,8 +4400,18 @@ export default function App() {
                 <div className="value-input-container">
                   <span className="form-label">Digitar Valor</span>
                   <div className="value-input-row">
-                    <span className="currency-symbol">R$</span>
-                    <input type="text" className="value-display-input" placeholder="0,00" value={numericValue === 0 ? '' : formatCurrency(numericValue).replace('R$', '').trim()} onKeyDown={handleAmountKeyDown} readOnly autoFocus />
+                    {(() => {
+                      const selectedAccount = contas.find(c => c.id.toString() === selectedAccountId);
+                      const txMoeda = selectedAccount ? selectedAccount.moeda || 'BRL' : 'BRL';
+                      const currencySymbols = { BRL: 'R$', USD: '$', EUR: '€', GBP: '£', ARS: '$', CLP: '$', UYU: '$' };
+                      const currentSymbol = currencySymbols[txMoeda] || 'R$';
+                      return (
+                        <>
+                          <span className="currency-symbol">{currentSymbol}</span>
+                          <input type="text" className="value-display-input" placeholder="0,00" value={numericValue === 0 ? '' : formatCurrency(numericValue, txMoeda).replace(currentSymbol, '').trim()} onKeyDown={handleAmountKeyDown} readOnly autoFocus />
+                        </>
+                      );
+                    })()}
                   </div>
                   <div className="type-toggle-container">
                     <button type="button" onClick={() => setTxType('despesa')} className={`type-toggle-btn despesa ${txType === 'despesa' ? 'active' : ''}`}>Despesa</button>
@@ -3676,7 +4561,11 @@ export default function App() {
                           <span style={{ fontSize: '13px', color: 'var(--text-secondary)', marginRight: '4px' }}>vezes</span>
                           {installmentsCount >= 2 && (
                             <span style={{ fontSize: '12px', color: 'var(--accent)', fontWeight: '700' }}>
-                              ({installmentsCount}x de {formatCurrency(numericValue / installmentsCount)})
+                              ({installmentsCount}x de {(() => {
+                                const selectedAccount = contas.find(c => c.id.toString() === selectedAccountId);
+                                const txMoeda = selectedAccount ? selectedAccount.moeda || 'BRL' : 'BRL';
+                                return formatCurrency(numericValue / installmentsCount, txMoeda);
+                              })()})
                             </span>
                           )}
                         </div>
@@ -3696,16 +4585,26 @@ export default function App() {
                   </div>
                   
                   {showNewCategoryInput && (
-                    <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', padding: '8px', background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.05)', borderRadius: '8px', animation: 'fadeIn 0.2s ease' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '12px', padding: '8px', background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.05)', borderRadius: '8px', animation: 'fadeIn 0.2s ease', alignItems: 'center' }}>
                       <input 
                         type="text" 
                         className="text-input" 
                         placeholder="Nome da categoria (ex: Salário)" 
                         value={newCategoryName} 
                         onChange={e => setNewCategoryName(e.target.value)} 
-                        style={{ flex: 1, padding: '8px 12px', fontSize: '13px', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--glass-border)', color: 'white', borderRadius: '8px' }}
+                        style={{ flex: '1 1 200px', padding: '8px 12px', fontSize: '13px', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--glass-border)', color: 'white', borderRadius: '8px' }}
                         autoFocus
                       />
+                      <select
+                        className="select-control"
+                        value={newCategoryClass}
+                        onChange={e => setNewCategoryClass(e.target.value)}
+                        style={{ width: '130px', padding: '8px', fontSize: '13px', background: 'rgba(0,0,0,0.3)', border: '1px solid var(--glass-border)', color: 'white', borderRadius: '8px' }}
+                      >
+                        <option value="essencial">Essencial (50%)</option>
+                        <option value="variavel">Variável (30%)</option>
+                        <option value="reserva">Reserva (20%)</option>
+                      </select>
                       <button 
                         type="button" 
                         onClick={handleSaveNewCategoryInline} 
@@ -3716,7 +4615,7 @@ export default function App() {
                       </button>
                       <button 
                         type="button" 
-                        onClick={() => { setShowNewCategoryInput(false); setNewCategoryName(''); }} 
+                        onClick={() => { setShowNewCategoryInput(false); setNewCategoryName(''); setNewCategoryClass('variavel'); }} 
                         className="btn-secondary" 
                         style={{ padding: '8px 12px', fontSize: '13px', width: 'auto' }}
                       >
@@ -3782,7 +4681,7 @@ export default function App() {
                   >
                     <option value="">-- Não movimentar saldo (apenas registrar) --</option>
                     {contas.filter(c => c.tipo !== 'cartao_credito').map(c => (
-                      <option key={c.id} value={c.id}>{c.nome} (Saldo: {formatCurrency(c.saldo)})</option>
+                      <option key={c.id} value={c.id}>{c.nome} (Saldo: {formatCurrency(c.saldo, c.moeda)})</option>
                     ))}
                   </select>
                   <span style={{ fontSize: '11px', opacity: 0.6 }}>
@@ -3849,7 +4748,7 @@ export default function App() {
                   >
                     <option value="">-- Escolha a Conta --</option>
                     {contas.filter(c => c.tipo !== 'cartao_credito').map(c => (
-                      <option key={c.id} value={c.id}>{c.nome} (Saldo: {formatCurrency(c.saldo)})</option>
+                      <option key={c.id} value={c.id}>{c.nome} (Saldo: {formatCurrency(c.saldo, c.moeda)})</option>
                     ))}
                   </select>
                 </div>
@@ -3934,9 +4833,46 @@ export default function App() {
                   </select>
                 </div>
 
+                <div className="form-group">
+                  <label className="form-label">Moeda da Conta</label>
+                  <select 
+                    className="select-control" 
+                    value={accMoeda} 
+                    onChange={e => setAccMoeda(e.target.value)}
+                  >
+                    <option value="BRL">BRL - Real Brasileiro (R$)</option>
+                    <option value="USD">USD - Dólar Americano ($)</option>
+                    <option value="EUR">EUR - Euro (€)</option>
+                    <option value="GBP">GBP - Libra Esterlina (£)</option>
+                    <option value="ARS">ARS - Peso Argentino ($)</option>
+                    <option value="CLP">CLP - Peso Chileno ($)</option>
+                    <option value="UYU">UYU - Peso Uruguaio ($)</option>
+                  </select>
+                </div>
+
+                {accMoeda !== 'BRL' && (
+                  <div className="form-group">
+                    <label className="form-label" style={{ color: 'var(--accent)' }}>
+                      Cotação Manual (1 {accMoeda} = X BRL)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      className="text-input"
+                      style={{ borderColor: 'var(--accent)', boxShadow: '0 0 5px rgba(59, 130, 246, 0.2)' }}
+                      placeholder={`Ex: ${(exchangeRates[accMoeda] || 5.0).toFixed(2)}`}
+                      value={accCambioManual}
+                      onChange={e => setAccCambioManual(e.target.value)}
+                    />
+                    <span className="card-subtext" style={{ display: 'block', marginTop: '4px', fontSize: '10px' }}>
+                      Opcional. Se vazio, o sistema usará a cotação online de hoje do Google Finance (Atualmente: {exchangeRates[accMoeda] || '---'} BRL).
+                    </span>
+                  </div>
+                )}
+
                 {accType !== 'cartao_credito' ? (
                   <div className="form-group">
-                    <label className="form-label">{editingAccount ? 'Saldo (R$)' : 'Saldo Inicial (R$)'}</label>
+                    <label className="form-label">{editingAccount ? 'Saldo' : 'Saldo Inicial'} ({accMoeda === 'BRL' ? 'R$' : accMoeda})</label>
                     <input 
                       type="number" 
                       step="0.01" 
@@ -4044,6 +4980,350 @@ export default function App() {
                 Confirmar
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pay Invoice & Bank Reconciliation Modal */}
+      {showPayFaturaModal && (
+        <div className="modal-overlay" onClick={() => setShowPayFaturaModal(false)}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px' }}>
+            <div className="modal-header" style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', paddingBottom: '15px' }}>
+              <div>
+                <h3 className="modal-title" style={{ color: '#2ecc71', fontSize: '18px', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
+                  <Check size={20} /> Conciliação & Pagamento
+                </h3>
+                <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Liquidar faturas e realizar ajuste automático de saldos
+                </p>
+              </div>
+              <button onClick={() => setShowPayFaturaModal(false)} className="close-btn">&times;</button>
+            </div>
+            
+            <div className="modal-body" style={{ padding: '20px 0' }}>
+              {/* Summary Card */}
+              <div style={{
+                background: 'rgba(255,255,255,0.02)',
+                border: '1px solid var(--glass-border)',
+                borderRadius: '12px',
+                padding: '16px',
+                marginBottom: '20px'
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px', fontSize: '13px' }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Cartão selecionado:</span>
+                  <span style={{ fontWeight: '600', display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-primary)' }}>
+                    <span style={{
+                      display: 'inline-block',
+                      width: '8px',
+                      height: '8px',
+                      borderRadius: '50%',
+                      backgroundColor: (contas.find(c => c.id.toString() === payFaturaCardId)?.cor) || '#820ad1'
+                    }} />
+                    {(contas.find(c => c.id.toString() === payFaturaCardId)?.nome) || 'Nenhum'}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px', fontSize: '13px' }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Fatura de Referência:</span>
+                  <span style={{ fontWeight: '600', color: 'var(--text-primary)' }}>
+                    {(() => {
+                      if (!payFaturaKey) return '';
+                      const [yr, mn] = payFaturaKey.split('-');
+                      const months = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+                      return `${months[parseInt(mn, 10) - 1]} de ${yr}`;
+                    })()}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px', fontSize: '13px' }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Lançamentos Pendentes:</span>
+                  <span style={{ fontWeight: '600', color: 'var(--warning)' }}>
+                    {transacoes.filter(t => t.conta_id.toString() === payFaturaCardId && t.fatura_mes_ano === payFaturaKey && t.paga === 0).length} itens
+                  </span>
+                </div>
+
+                <div style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginTop: '12px',
+                  paddingTop: '12px',
+                  borderTop: '1px dashed rgba(255,255,255,0.05)'
+                }}>
+                  <span style={{ color: 'var(--text-primary)', fontWeight: '600', fontSize: '14px' }}>Total a Conciliar:</span>
+                  <span style={{ color: '#2ecc71', fontWeight: '800', fontSize: '20px' }}>
+                    {(() => {
+                      const card = contas.find(c => c.id.toString() === payFaturaCardId);
+                      const val = transacoes
+                        .filter(t => t.conta_id.toString() === payFaturaCardId && t.fatura_mes_ano === payFaturaKey && t.paga === 0)
+                        .reduce((sum, t) => sum + (t.tipo === 'despesa' ? t.valor : -t.valor), 0);
+                      return formatCurrency(val, card ? card.moeda : 'BRL');
+                    })()}
+                  </span>
+                </div>
+              </div>
+
+              {/* Payment Account Selector */}
+              <div className="form-group" style={{ marginBottom: '0' }}>
+                <label className="form-label" style={{ display: 'block', marginBottom: '8px', fontSize: '13px', color: 'var(--text-primary)' }}>
+                  Selecione a conta para débito do pagamento:
+                </label>
+                <select
+                  className="select-control"
+                  style={{ width: '100%', padding: '10px', borderRadius: '8px', background: 'rgba(0,0,0,0.2)', border: '1px solid var(--glass-border)' }}
+                  value={payFaturaAccountId}
+                  onChange={e => setPayFaturaAccountId(e.target.value)}
+                >
+                  <option value="">Não debitar de nenhuma conta (Apenas marcar fatura)</option>
+                  {contas
+                    .filter(c => c.tipo !== 'cartao_credito')
+                    .map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.nome} (Saldo: {formatCurrency(c.saldo, c.moeda)})
+                      </option>
+                    ))}
+                </select>
+                <p style={{ margin: '8px 0 0', fontSize: '11px', color: 'var(--text-secondary)', lineHeight: '1.4' }}>
+                  💡 Ao escolher uma conta, o sistema criará automaticamente uma transação de débito nela e ajustará seu saldo físico.
+                </p>
+              </div>
+            </div>
+
+            <div className="modal-footer" style={{ borderTop: '1px solid rgba(255,255,255,0.05)', display: 'flex', gap: '10px', justifyContent: 'flex-end', paddingTop: '15px' }}>
+              <button
+                type="button"
+                onClick={() => setShowPayFaturaModal(false)}
+                className="btn-secondary"
+                style={{ padding: '10px 20px', borderRadius: '8px' }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPayFatura}
+                className="btn-success"
+                style={{
+                  padding: '10px 20px',
+                  borderRadius: '8px',
+                  background: 'linear-gradient(135deg, #2ecc71 0%, #27ae60 100%)',
+                  color: 'white',
+                  border: 'none',
+                  fontWeight: '700',
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 15px rgba(46, 204, 113, 0.2)'
+                }}
+              >
+                Pagar e Conciliar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showMetaModal && (
+        <div className="modal-overlay" style={{ display: 'flex' }}>
+          <div className="modal-content" style={{ maxWidth: '500px' }}>
+            <div className="modal-header">
+              <h3 style={{ fontSize: '18px', fontWeight: '700', color: 'white', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <TrendingUp size={20} /> {editingMeta ? 'Editar Objetivo Financeiro' : 'Novo Objetivo Financeiro'}
+              </h3>
+              <button onClick={() => setShowMetaModal(false)} className="close-btn" style={{ fontSize: '20px' }}>&times;</button>
+            </div>
+            <form onSubmit={handleCreateOrUpdateMeta}>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '20px 0' }}>
+                <div className="form-group">
+                  <label className="form-label">Nome do Objetivo</label>
+                  <input 
+                    type="text" 
+                    placeholder="Ex: Reserva de Emergência, Viagem, Aposentadoria" 
+                    className="text-input" 
+                    value={metaNome} 
+                    onChange={e => setMetaNome(e.target.value)} 
+                    required 
+                  />
+                </div>
+                
+                <div style={{ display: 'flex', gap: '12px' }}>
+                  <div className="form-group" style={{ flex: 1 }}>
+                    <label className="form-label">Valor Alvo (R$)</label>
+                    <input 
+                      type="number" 
+                      step="0.01" 
+                      placeholder="0.00" 
+                      className="text-input" 
+                      value={metaValorAlvo} 
+                      onChange={e => setMetaValorAlvo(e.target.value)} 
+                      required 
+                    />
+                  </div>
+                  
+                  <div className="form-group" style={{ flex: 1 }}>
+                    <label className="form-label">Prazo Estimado (Ano/Mês)</label>
+                    <input 
+                      type="month" 
+                      className="text-input" 
+                      value={metaPrazo} 
+                      onChange={e => setMetaPrazo(e.target.value)} 
+                    />
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Cor do Indicador</label>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+                    {['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#6b7280'].map(c => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setMetaCor(c)}
+                        style={{
+                          width: '28px',
+                          height: '28px',
+                          borderRadius: '50%',
+                          background: c,
+                          border: metaCor === c ? '2px solid white' : '2px solid transparent',
+                          cursor: 'pointer',
+                          boxShadow: metaCor === c ? '0 0 10px rgba(255,255,255,0.5)' : 'none',
+                          transform: metaCor === c ? 'scale(1.1)' : 'scale(1)',
+                          transition: 'all 0.1s ease'
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Descrição / Notas</label>
+                  <textarea 
+                    rows="3" 
+                    placeholder="Descreva detalhes ou planos para este objetivo..." 
+                    className="text-input" 
+                    style={{ resize: 'vertical' }}
+                    value={metaDescricao} 
+                    onChange={e => setMetaDescricao(e.target.value)} 
+                  />
+                </div>
+              </div>
+
+              <div className="modal-footer" style={{ borderTop: '1px solid rgba(255,255,255,0.05)', display: 'flex', gap: '10px', justifyContent: 'flex-end', paddingTop: '15px' }}>
+                <button type="button" onClick={() => setShowMetaModal(false)} className="btn-secondary" style={{ padding: '10px 20px', borderRadius: '8px' }}>
+                  Cancelar
+                </button>
+                <button type="submit" className="btn-primary" style={{ padding: '10px 20px', borderRadius: '8px' }}>
+                  {editingMeta ? 'Salvar Alterações' : 'Criar Objetivo'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showAllocationModal && selectedAllocationMeta && (
+        <div className="modal-overlay" style={{ display: 'flex' }}>
+          <div className="modal-content" style={{ maxWidth: '400px' }}>
+            <div className="modal-header">
+              <h3 style={{ fontSize: '18px', fontWeight: '700', color: 'white', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Activity size={20} /> {allocationType === 'alocar' ? 'Alocar Recursos' : 'Resgatar Recursos'}
+              </h3>
+              <button onClick={() => setShowAllocationModal(false)} className="close-btn" style={{ fontSize: '20px' }}>&times;</button>
+            </div>
+            <form onSubmit={handleAllocationSubmit}>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '20px 0' }}>
+                <div style={{ padding: '12px', background: 'rgba(255,255,255,0.02)', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.04)' }}>
+                  <p style={{ fontSize: '13px', margin: 0, color: 'var(--text-secondary)' }}>Objetivo: <strong>{selectedAllocationMeta.nome}</strong></p>
+                  <p style={{ fontSize: '13px', margin: '4px 0 0', color: 'var(--text-secondary)' }}>Já Alocado: <strong>{formatCurrency(selectedAllocationMeta.valor_alocado)}</strong> de {formatCurrency(selectedAllocationMeta.valor_alvo)}</p>
+                  <p style={{ fontSize: '13px', margin: '4px 0 0', color: 'var(--text-secondary)' }}>Saldo Disponível Livre: <strong style={{ color: 'var(--success)' }}>{formatCurrency(metrics.saldoDisponivel - metas.reduce((sum, m) => sum + m.valor_alocado, 0))}</strong></p>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Valor a {allocationType === 'alocar' ? 'Reservar / Alocar' : 'Resgatar'}</label>
+                  <input 
+                    type="number" 
+                    step="0.01" 
+                    placeholder="0.00" 
+                    className="text-input" 
+                    value={allocationAmount} 
+                    onChange={e => setAllocationAmount(e.target.value)} 
+                    required 
+                    autoFocus 
+                  />
+                  <p style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '6px', lineHeight: '1.4' }}>
+                    {allocationType === 'alocar' 
+                      ? '💡 Isso fará uma reserva mental do seu saldo de caixa para este objetivo, diminuindo o seu saldo disponível livre.' 
+                      : '💡 Isso liberará os recursos de volta para o seu saldo de caixa livre.'
+                    }
+                  </p>
+                </div>
+              </div>
+
+              <div className="modal-footer" style={{ borderTop: '1px solid rgba(255,255,255,0.05)', display: 'flex', gap: '10px', justifyContent: 'flex-end', paddingTop: '15px' }}>
+                <button type="button" onClick={() => setShowAllocationModal(false)} className="btn-secondary" style={{ padding: '10px 20px', borderRadius: '8px' }}>
+                  Cancelar
+                </button>
+                <button 
+                  type="submit" 
+                  className={allocationType === 'alocar' ? 'btn-primary' : 'btn-success'} 
+                  style={{ 
+                    padding: '10px 20px', 
+                    borderRadius: '8px',
+                    background: allocationType === 'alocar' ? 'var(--accent)' : '#2ecc71',
+                    border: 'none',
+                    color: 'white',
+                    fontWeight: 'bold',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {allocationType === 'alocar' ? 'Confirmar Alocação' : 'Confirmar Resgate'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showBudgetConfigModal && (
+        <div className="modal-overlay" style={{ display: 'flex' }}>
+          <div className="modal-content" style={{ maxWidth: '400px' }}>
+            <div className="modal-header">
+              <h3 style={{ fontSize: '18px', fontWeight: '700', color: 'white', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Settings size={20} /> Configurar Orçamento 50-30-20
+              </h3>
+              <button onClick={() => setShowBudgetConfigModal(false)} className="close-btn" style={{ fontSize: '20px' }}>&times;</button>
+            </div>
+            <form onSubmit={handleBudgetConfigSubmit}>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '20px 0' }}>
+                <div className="form-group">
+                  <label className="form-label">Renda Mensal Líquida (R$)</label>
+                  <input 
+                    type="number" 
+                    step="0.01" 
+                    placeholder="Ex: 5000.00" 
+                    className="text-input" 
+                    value={monthlyIncomeInput} 
+                    onChange={e => setMonthlyIncomeInput(e.target.value)} 
+                    required 
+                    autoFocus 
+                  />
+                  <p style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '6px', lineHeight: '1.4' }}>
+                    💡 Informe o valor total da sua renda líquida mensal (salários, rendimentos, etc.). O sistema dividirá automaticamente este valor nas proporções:
+                  </p>
+                  <ul style={{ fontSize: '11.5px', color: 'var(--text-secondary)', paddingLeft: '20px', margin: '6px 0', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <li>🟢 <strong>50% (Essenciais)</strong>: {formatCurrency((parseFloat(monthlyIncomeInput) || 0) * 0.50)}</li>
+                    <li>🟠 <strong>30% (Estilo de Vida)</strong>: {formatCurrency((parseFloat(monthlyIncomeInput) || 0) * 0.30)}</li>
+                    <li>🟣 <strong>20% (Reserva & Metas)</strong>: {formatCurrency((parseFloat(monthlyIncomeInput) || 0) * 0.20)}</li>
+                  </ul>
+                </div>
+              </div>
+
+              <div className="modal-footer" style={{ borderTop: '1px solid rgba(255,255,255,0.05)', display: 'flex', gap: '10px', justifyContent: 'flex-end', paddingTop: '15px' }}>
+                <button type="button" onClick={() => setShowBudgetConfigModal(false)} className="btn-secondary" style={{ padding: '10px 20px', borderRadius: '8px' }}>
+                  Cancelar
+                </button>
+                <button type="submit" className="btn-primary" style={{ padding: '10px 20px', borderRadius: '8px' }}>
+                  Salvar e Atualizar
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

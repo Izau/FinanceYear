@@ -3,6 +3,7 @@ import cors from 'cors';
 import sqlite3 from 'sqlite3';
 import { fileURLToPath } from 'url';
 import path from 'path';
+import fs from 'fs';
 
 const app = express();
 const PORT = 3001;
@@ -13,6 +14,11 @@ app.use(express.json());
 // Request logger middleware
 app.use((req, res, next) => {
   console.log(`${new Date().toISOString()} - ${req.method} ${req.url}`);
+  if (['POST', 'PUT', 'DELETE'].includes(req.method) && !req.url.startsWith('/api/sync/')) {
+    res.on('finish', () => {
+      triggerBackgroundSync().catch(e => console.error('Failed to trigger background sync:', e));
+    });
+  }
   next();
 });
 
@@ -21,7 +27,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const dbPath = path.join(__dirname, 'financeyear.db');
 
-const db = new sqlite3.Database(dbPath, (err) => {
+let db = new sqlite3.Database(dbPath, (err) => {
   if (err) {
     console.error('Error opening database:', err.message);
   } else {
@@ -91,7 +97,8 @@ async function initializeDatabase() {
         saldo REAL NOT NULL,
         limite REAL NOT NULL,
         cor TEXT NOT NULL,
-        dia_fechamento INTEGER DEFAULT 15
+        dia_fechamento INTEGER DEFAULT 15,
+        moeda TEXT DEFAULT 'BRL'
       )
     `);
 
@@ -107,6 +114,7 @@ async function initializeDatabase() {
         tag TEXT,
         fatura_mes_ano TEXT,
         paga INTEGER DEFAULT 1,
+        moeda TEXT DEFAULT 'BRL',
         FOREIGN KEY (categoria_id) REFERENCES categorias(id),
         FOREIGN KEY (conta_id) REFERENCES contas(id)
       )
@@ -170,6 +178,71 @@ async function initializeDatabase() {
       }
     }
 
+    // Metas (Goals) Table
+    await dbRun(`
+      CREATE TABLE IF NOT EXISTS metas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nome TEXT NOT NULL,
+        valor_alvo REAL NOT NULL,
+        valor_alocado REAL DEFAULT 0,
+        prazo TEXT,
+        cor TEXT,
+        descricao TEXT
+      )
+    `);
+
+    // Settings (Configuracoes) Table
+    await dbRun(`
+      CREATE TABLE IF NOT EXISTS configuracoes (
+        chave TEXT PRIMARY KEY,
+        valor TEXT NOT NULL
+      )
+    `);
+
+    // Seed default setting
+    await dbRun("INSERT OR IGNORE INTO configuracoes (chave, valor) VALUES ('renda_mensal', '5000')");
+
+    // Add class_503020 column to categorias table if not exists
+    try {
+      await dbRun("ALTER TABLE categorias ADD COLUMN class_503020 TEXT DEFAULT 'variavel'");
+      console.log('Added class_503020 column to categorias table.');
+    } catch (e) {
+      // Column already exists, ignore
+    }
+
+    // Add moeda column to contas table if not exists
+    try {
+      await dbRun("ALTER TABLE contas ADD COLUMN moeda TEXT DEFAULT 'BRL'");
+      console.log('Added moeda column to contas table.');
+    } catch (e) {
+      // Column already exists, ignore
+    }
+
+    // Add cambio_manual column to contas table if not exists
+    try {
+      await dbRun("ALTER TABLE contas ADD COLUMN cambio_manual REAL DEFAULT NULL");
+      console.log('Added cambio_manual column to contas table.');
+    } catch (e) {
+      // Column already exists, ignore
+    }
+
+    // Add moeda column to transacoes table if not exists
+    try {
+      await dbRun("ALTER TABLE transacoes ADD COLUMN moeda TEXT DEFAULT 'BRL'");
+      console.log('Added moeda column to transacoes table.');
+    } catch (e) {
+      // Column already exists, ignore
+    }
+
+    // Run database migrations/seeding updates for default classifications
+    try {
+      await dbRun("UPDATE categorias SET class_503020 = 'essencial' WHERE nome IN ('Alimentação', 'Transporte', 'Moradia', 'Saúde', 'Educação')");
+      await dbRun("UPDATE categorias SET class_503020 = 'reserva' WHERE nome = 'Investimentos'");
+      await dbRun("UPDATE categorias SET class_503020 = 'variavel' WHERE nome IN ('Lazer', 'Geral / Outros')");
+    } catch (e) {
+      console.error('Error updating category 50-30-20 classifications:', e);
+    }
+
     // 2. Populate default data if tables are empty
     const categoryCount = await dbGet('SELECT COUNT(*) as count FROM categorias');
     if (categoryCount.count === 0) {
@@ -177,18 +250,18 @@ async function initializeDatabase() {
       
       // Default Categories
       const categories = [
-        ['Alimentação', 'Utensils', '#FF6B6B', 'mercado,supermercado,restaurante,ifood,padaria,jantar,almoço,lanche,pizza'],
-        ['Transporte', 'Car', '#4DABF7', 'uber,combustivel,posto,gasolina,metro,onibus,pedagio,estacionamento'],
-        ['Moradia', 'Home', '#51CF66', 'aluguel,condominio,luz,agua,internet,gas,reforma'],
-        ['Saúde', 'Activity', '#FF922B', 'farmacia,medico,consulta,dentista,remedio,exame'],
-        ['Lazer', 'Sparkles', '#F06595', 'cinema,show,viagem,jogos,netflix,spotify,bar,festa'],
-        ['Educação', 'BookOpen', '#845EF7', 'curso,faculdade,livro,mensalidade,escola,material'],
-        ['Investimentos', 'TrendingUp', '#20C997', 'rico,tesouro,acoes,fundo,poupanca,cdb'],
-        ['Geral / Outros', 'HelpCircle', '#A6A7AB', '']
+        ['Alimentação', 'Utensils', '#FF6B6B', 'mercado,supermercado,restaurante,ifood,padaria,jantar,almoço,lanche,pizza', 'essencial'],
+        ['Transporte', 'Car', '#4DABF7', 'uber,combustivel,posto,gasolina,metro,onibus,pedagio,estacionamento', 'essencial'],
+        ['Moradia', 'Home', '#51CF66', 'aluguel,condominio,luz,agua,internet,gas,reforma', 'essencial'],
+        ['Saúde', 'Activity', '#FF922B', 'farmacia,medico,consulta,dentista,remedio,exame', 'essencial'],
+        ['Lazer', 'Sparkles', '#F06595', 'cinema,show,viagem,jogos,netflix,spotify,bar,festa', 'variavel'],
+        ['Educação', 'BookOpen', '#845EF7', 'curso,faculdade,livro,mensalidade,escola,material', 'essencial'],
+        ['Investimentos', 'TrendingUp', '#20C997', 'rico,tesouro,acoes,fundo,poupanca,cdb', 'reserva'],
+        ['Geral / Outros', 'HelpCircle', '#A6A7AB', '', 'variavel']
       ];
 
       for (const cat of categories) {
-        await dbRun('INSERT INTO categorias (nome, icone, cor, keywords) VALUES (?, ?, ?, ?)', cat);
+        await dbRun('INSERT INTO categorias (nome, icone, cor, keywords, class_503020) VALUES (?, ?, ?, ?, ?)', cat);
       }
 
       // Default Accounts (Zeroed out!)
@@ -215,16 +288,476 @@ async function initializeDatabase() {
   }
 }
 
+// Helper to fetch rates
+const fallbackRates = {
+  BRL: 1.0,
+  USD: 5.25,
+  EUR: 5.70,
+  GBP: 6.65,
+  ARS: 0.006,
+  CLP: 0.0058,
+  UYU: 0.135
+};
+
+async function fetchGoogleFinanceRate(fromCurrency, toCurrency) {
+  try {
+    const res = await fetch(`https://www.google.com/finance/quote/${fromCurrency}-${toCurrency}`);
+    if (!res.ok) return null;
+    const html = await res.text();
+    const match = html.match(/data-last-price="([^"]+)"/);
+    if (match && match[1]) {
+      const val = parseFloat(match[1]);
+      if (!isNaN(val) && val > 0) {
+        return val;
+      }
+    }
+  } catch (err) {
+    console.error(`Error fetching Google Finance rate for ${fromCurrency}-${toCurrency}:`, err.message);
+  }
+  return null;
+}
+
+async function getRates() {
+  const rates = { ...fallbackRates };
+  
+  // Primary: Fetch live quotes directly from Google Finance
+  const usdRate = await fetchGoogleFinanceRate('USD', 'BRL');
+  if (usdRate) {
+    rates.USD = parseFloat(usdRate.toFixed(4));
+    console.log(`[Google Finance] USD-BRL rate: ${rates.USD}`);
+  }
+  
+  const eurRate = await fetchGoogleFinanceRate('EUR', 'BRL');
+  if (eurRate) {
+    rates.EUR = parseFloat(eurRate.toFixed(4));
+    console.log(`[Google Finance] EUR-BRL rate: ${rates.EUR}`);
+  }
+
+  const gbpRate = await fetchGoogleFinanceRate('GBP', 'BRL');
+  if (gbpRate) {
+    rates.GBP = parseFloat(gbpRate.toFixed(4));
+    console.log(`[Google Finance] GBP-BRL rate: ${rates.GBP}`);
+  }
+
+  // Secondary: Fetch other global currencies from er-api
+  try {
+    const response = await fetch('https://open.er-api.com/v6/latest/BRL');
+    if (response.ok) {
+      const data = await response.json();
+      if (data.result === 'success' && data.rates) {
+        for (const [currency, rate] of Object.entries(data.rates)) {
+          if (rate > 0) {
+            if (currency !== 'USD' && currency !== 'EUR' && currency !== 'GBP') {
+              rates[currency] = parseFloat((1 / rate).toFixed(4));
+            }
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.log('Error fetching er-api rates, using Google Finance & fallbacks:', err.message);
+  }
+  
+  return rates;
+}
+
+// Helper for settings from DB
+async function getConfig(chave) {
+  try {
+    const rows = await dbAll('SELECT valor FROM configuracoes WHERE chave = ?', [chave]);
+    if (rows && rows.length > 0) {
+      return rows[0].valor;
+    }
+  } catch (e) {
+    // ignore
+  }
+  return null;
+}
+
+async function setConfig(chave, valor) {
+  await dbRun('INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)', [chave, valor]);
+}
+
+// Google Drive Sync Core Functions
+async function getGoogleAccessToken() {
+  const client_id = await getConfig('google_client_id');
+  const client_secret = await getConfig('google_client_secret');
+  const refresh_token = await getConfig('google_refresh_token');
+
+  if (!client_id || !client_secret || !refresh_token) {
+    return null;
+  }
+
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id,
+        client_secret,
+        refresh_token,
+        grant_type: 'refresh_token'
+      })
+    });
+
+    if (!res.ok) {
+      throw new Error(`Token refresh failed: ${await res.text()}`);
+    }
+
+    const data = await res.json();
+    return data.access_token;
+  } catch (err) {
+    console.error('Error refreshing Google Access Token:', err.message);
+    return null;
+  }
+}
+
+async function uploadDbToGoogleDrive() {
+  const accessToken = await getGoogleAccessToken();
+  if (!accessToken) {
+    console.log('[Google Drive] Sync skipped: No Google access token available.');
+    return false;
+  }
+
+  console.log('[Google Drive] Starting database sync backup...');
+  try {
+    const searchRes = await fetch(
+      'https://www.googleapis.com/drive/v3/files?q=name%3D%27financeyear_backup.db%27+and+trashed%3Dfalse',
+      {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      }
+    );
+
+    if (!searchRes.ok) {
+      throw new Error(`Failed to search files: ${await searchRes.text()}`);
+    }
+
+    const searchData = await searchRes.json();
+    let fileId = null;
+
+    if (searchData.files && searchData.files.length > 0) {
+      fileId = searchData.files[0].id;
+      console.log(`[Google Drive] Found existing backup file with ID: ${fileId}`);
+    } else {
+      const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          name: 'financeyear_backup.db',
+          mimeType: 'application/x-sqlite3'
+        })
+      });
+
+      if (!createRes.ok) {
+        throw new Error(`Failed to create file: ${await createRes.text()}`);
+      }
+
+      const createData = await createRes.json();
+      fileId = createData.id;
+      console.log(`[Google Drive] Created new backup file with ID: ${fileId}`);
+    }
+
+    const dbBuffer = fs.readFileSync(dbPath);
+
+    const uploadRes = await fetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/x-sqlite3',
+          'Content-Length': dbBuffer.length
+        },
+        body: dbBuffer
+      }
+    );
+
+    if (!uploadRes.ok) {
+      throw new Error(`Failed to upload media: ${await uploadRes.text()}`);
+    }
+
+    console.log('[Google Drive] Backup upload successful!');
+    const nowStr = new Date().toISOString();
+    await setConfig('google_last_sync_time', nowStr);
+    return true;
+  } catch (err) {
+    console.error('[Google Drive] Sync backup failed:', err.message);
+    return false;
+  }
+}
+
+async function downloadDbFromGoogleDrive() {
+  const accessToken = await getGoogleAccessToken();
+  if (!accessToken) return false;
+
+  try {
+    const searchRes = await fetch(
+      'https://www.googleapis.com/drive/v3/files?q=name%3D%27financeyear_backup.db%27+and+trashed%3Dfalse',
+      {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      }
+    );
+
+    if (!searchRes.ok) throw new Error('Falha ao pesquisar backup no Google Drive.');
+    const searchData = await searchRes.json();
+
+    if (!searchData.files || searchData.files.length === 0) {
+      console.log('[Google Drive] No backup file found to restore.');
+      return false;
+    }
+
+    const fileId = searchData.files[0].id;
+    console.log(`[Google Drive] Restoring from file ID: ${fileId}...`);
+
+    const downloadRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      }
+    );
+
+    if (!downloadRes.ok) {
+      throw new Error(`Failed to download database: ${await downloadRes.text()}`);
+    }
+
+    const dbArrayBuffer = await downloadRes.arrayBuffer();
+    const buffer = Buffer.from(dbArrayBuffer);
+
+    // SAFETY CHECK: Verify SQLite database header
+    if (buffer.length < 100) {
+      throw new Error('O arquivo de backup no Google Drive está vazio ou corrompido.');
+    }
+    const headerStr = buffer.toString('utf8', 0, 15);
+    if (!headerStr.startsWith('SQLite format 3')) {
+      throw new Error('O arquivo baixado não é um banco de dados SQLite válido (formato incorreto).');
+    }
+
+    // Make local backup of the current database before overwriting
+    const dbBackupLocalPath = dbPath + '.bak';
+    try {
+      if (fs.existsSync(dbPath)) {
+        fs.copyFileSync(dbPath, dbBackupLocalPath);
+        console.log('[Google Drive] Safe local backup created at financeyear.db.bak');
+      }
+    } catch (errBackup) {
+      console.error('[Google Drive] Failed to create local safety backup:', errBackup.message);
+    }
+
+    console.log('[Google Drive] Closing current SQLite DB connection for overwrite...');
+    await new Promise((resolve) => db.close(resolve));
+
+    try {
+      fs.writeFileSync(dbPath, buffer);
+      console.log('[Google Drive] Overwrote financeyear.db with backup!');
+    } catch (errWrite) {
+      // Revert to local backup if write failed
+      if (fs.existsSync(dbBackupLocalPath)) {
+        fs.copyFileSync(dbBackupLocalPath, dbPath);
+        console.log('[Google Drive] Reverted to safe local backup after write failure.');
+      }
+      throw errWrite;
+    }
+
+    await new Promise((resolve, reject) => {
+      db = new sqlite3.Database(dbPath, (err) => {
+        if (err) {
+          console.error('Error reopening DB:', err.message);
+          // Attempt to revert to local backup if reopen failed
+          if (fs.existsSync(dbBackupLocalPath)) {
+            try {
+              fs.copyFileSync(dbBackupLocalPath, dbPath);
+              db = new sqlite3.Database(dbPath, (errRevert) => {
+                if (errRevert) reject(errRevert);
+                else {
+                  console.log('[Google Drive] Reverted to safe local backup after reopening error.');
+                  resolve();
+                }
+              });
+            } catch (revertErr) {
+              reject(revertErr);
+            }
+          } else {
+            reject(err);
+          }
+        } else {
+          console.log('[Google Drive] Reopened database successfully after restore!');
+          resolve();
+        }
+      });
+    });
+
+    return true;
+  } catch (err) {
+    console.error('[Google Drive] Restore failed:', err.message);
+    throw err;
+  }
+}
+
+let syncTimeout = null;
+async function triggerBackgroundSync() {
+  const enabled = await getConfig('google_sync_enabled');
+  if (enabled !== 'true') return;
+
+  if (syncTimeout) {
+    clearTimeout(syncTimeout);
+  }
+
+  syncTimeout = setTimeout(async () => {
+    try {
+      await uploadDbToGoogleDrive();
+    } catch (e) {
+      console.error('Background sync error:', e);
+    }
+  }, 10000);
+}
+
+
+// Google Drive Sync API endpoints
+
+app.get('/api/sync/config', async (req, res) => {
+  try {
+    const clientId = await getConfig('google_client_id') || '';
+    const clientSecret = await getConfig('google_client_secret') || '';
+    const refreshToken = await getConfig('google_refresh_token') || '';
+    const syncEnabled = await getConfig('google_sync_enabled') === 'true';
+    const lastSyncTime = await getConfig('google_last_sync_time') || '';
+
+    res.json({
+      client_id: clientId,
+      has_secret: !!clientSecret,
+      has_token: !!refreshToken,
+      sync_enabled: syncEnabled,
+      last_sync_time: lastSyncTime
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/sync/config', async (req, res) => {
+  const { client_id, client_secret, sync_enabled } = req.body;
+  try {
+    if (client_id !== undefined) await setConfig('google_client_id', client_id);
+    if (client_secret !== undefined) await setConfig('google_client_secret', client_secret);
+    if (sync_enabled !== undefined) await setConfig('google_sync_enabled', sync_enabled ? 'true' : 'false');
+    res.json({ message: 'Sync settings updated successfully' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/sync/auth-url', async (req, res) => {
+  try {
+    const clientId = await getConfig('google_client_id');
+    if (!clientId) {
+      return res.status(400).json({ error: 'Configure o Google Client ID primeiro.' });
+    }
+    const redirectUri = `http://localhost:3001/api/auth/google/callback`;
+    const url = `https://accounts.google.com/o/oauth2/v2/auth?` + new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'https://www.googleapis.com/auth/drive.file',
+      access_type: 'offline',
+      prompt: 'consent'
+    }).toString();
+
+    res.json({ url });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/auth/google/callback', async (req, res) => {
+  const { code } = req.query;
+  if (!code) {
+    return res.status(400).send('OAuth Code missing');
+  }
+
+  try {
+    const clientId = await getConfig('google_client_id');
+    const clientSecret = await getConfig('google_client_secret');
+    const redirectUri = `http://localhost:3001/api/auth/google/callback`;
+
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        code: code,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code'
+      })
+    });
+
+    if (!tokenRes.ok) {
+      throw new Error(`Token exchange failed: ${await tokenRes.text()}`);
+    }
+
+    const data = await tokenRes.json();
+    if (data.refresh_token) {
+      await setConfig('google_refresh_token', data.refresh_token);
+    }
+    if (data.access_token) {
+      await setConfig('google_access_token', data.access_token);
+    }
+
+    // Enable sync automatically upon successful authorization
+    await setConfig('google_sync_enabled', 'true');
+
+    // Trigger initial upload/backup
+    uploadDbToGoogleDrive().catch(e => console.error('Initial background backup failed:', e));
+
+    // Redirect user back to the web UI with a success search parameter
+    res.redirect('http://localhost:5173/?sync_auth=success');
+  } catch (err) {
+    res.status(500).send(`Erro ao autenticar com o Google Drive: ${err.message}`);
+  }
+});
+
+app.post('/api/sync/now', async (req, res) => {
+  try {
+    const success = await uploadDbToGoogleDrive();
+    if (success) {
+      res.json({ message: 'Backup concluído com sucesso no seu Google Drive!' });
+    } else {
+      res.status(500).json({ error: 'Erro ao fazer backup no Google Drive. Verifique a autenticação.' });
+    }
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/sync/restore', async (req, res) => {
+  try {
+    const success = await downloadDbFromGoogleDrive();
+    if (success) {
+      res.json({ message: 'Seu banco de dados foi restaurado com sucesso do Google Drive!' });
+    } else {
+      res.status(500).json({ error: 'Nenhum backup encontrado ou erro ao restaurar do Google Drive.' });
+    }
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // REST Endpoints
 
 // 1. Get dashboard data
 app.get('/api/dashboard', async (req, res) => {
   try {
-    const [transacoes, contas, categorias, emprestimos] = await Promise.all([
+    const [transacoes, contas, categorias, emprestimos, metas, configuracoes, taxas] = await Promise.all([
       dbAll('SELECT * FROM transacoes ORDER BY data DESC, id DESC'),
       dbAll('SELECT * FROM contas'),
       dbAll('SELECT * FROM categorias'),
-      dbAll('SELECT * FROM emprestimos ORDER BY id DESC')
+      dbAll('SELECT * FROM emprestimos ORDER BY id DESC'),
+      dbAll('SELECT * FROM metas ORDER BY id DESC'),
+      dbAll('SELECT * FROM configuracoes'),
+      getRates()
     ]);
 
     // Format keywords back into array
@@ -233,11 +766,20 @@ app.get('/api/dashboard', async (req, res) => {
       keywords: c.keywords ? c.keywords.split(',') : []
     }));
 
+    // Convert configuracoes to key-value object
+    const configMap = {};
+    configuracoes.forEach(cfg => {
+      configMap[cfg.chave] = cfg.valor;
+    });
+
     res.json({
       transacoes,
       contas,
       categorias: formattedCategories,
-      emprestimos
+      emprestimos,
+      metas,
+      configuracoes: configMap,
+      rates: taxas
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -246,56 +788,99 @@ app.get('/api/dashboard', async (req, res) => {
 
 // 2. Add Transaction
 app.post('/api/transacoes', async (req, res) => {
-  const { valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano, paga } = req.body;
+  const { valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano, paga, moeda } = req.body;
 
   if (!valor || !tipo || !conta_id) {
     return res.status(400).json({ error: 'Fields valor, tipo and conta_id are required' });
   }
 
-  // Intelligent default: if paga is not provided, default to 0 for credit card bills, 1 for immediately paid items
-  const resolvedPaga = paga !== undefined ? parseInt(paga) : (fatura_mes_ano ? 0 : 1);
+  // Retrieve account info first to check type, closing date, and base currency
+  db.get('SELECT tipo, dia_fechamento, moeda FROM contas WHERE id = ?', [conta_id], (accErr, account) => {
+    if (accErr) {
+      return res.status(500).json({ error: accErr.message });
+    }
+    if (!account) {
+      return res.status(404).json({ error: 'Account not found' });
+    }
 
-  queueWrite(() => {
-    return new Promise((resolve) => {
-      db.serialize(() => {
-        db.run('BEGIN TRANSACTION');
+    const isCreditCard = account.tipo === 'cartao_credito';
+    let finalFaturaMesAno = fatura_mes_ano || null;
 
-        db.run(
-          'INSERT INTO transacoes (valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano, paga) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          [valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano || null, resolvedPaga],
-          function (err) {
-            if (err) {
-              db.run('ROLLBACK');
-              res.status(500).json({ error: err.message });
-              return resolve();
-            }
+    // Automatically calculate next credit card invoice month if missing
+    if (isCreditCard && !finalFaturaMesAno && data) {
+      const [year, month, day] = data.split('-').map(Number);
+      const diaFechamento = account.dia_fechamento || 15;
+      let faturaMonth = month;
+      let faturaYear = year;
+      if (day > diaFechamento) {
+        faturaMonth += 1;
+        if (faturaMonth > 12) {
+          faturaMonth = 1;
+          faturaYear += 1;
+        }
+      }
+      finalFaturaMesAno = `${faturaYear}-${String(faturaMonth).padStart(2, '0')}`;
+    }
 
-            const transId = this.lastID;
-            const change = tipo === 'receita' ? valor : -valor;
+    const resolvedPaga = paga !== undefined ? parseInt(paga) : (isCreditCard ? 0 : 1);
+    const finalMoeda = moeda || account.moeda || 'BRL';
 
-            db.run(
-              'UPDATE contas SET saldo = saldo + ? WHERE id = ?',
-              [change, conta_id],
-              (updateErr) => {
-                if (updateErr) {
-                  db.run('ROLLBACK');
-                  res.status(500).json({ error: updateErr.message });
-                  return resolve();
-                }
+    queueWrite(() => {
+      return new Promise((resolve) => {
+        db.serialize(() => {
+          db.run('BEGIN TRANSACTION');
 
+          db.run(
+            'INSERT INTO transacoes (valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano, paga, moeda) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [valor, tipo, data, categoria_id, descricao, conta_id, tag, finalFaturaMesAno, resolvedPaga, finalMoeda],
+            function (err) {
+              if (err) {
+                db.run('ROLLBACK');
+                res.status(500).json({ error: err.message });
+                return resolve();
+              }
+
+              const transId = this.lastID;
+
+              // Only adjust the account balance if it is NOT a credit card!
+              if (!isCreditCard) {
+                const change = tipo === 'receita' ? valor : -valor;
+                db.run(
+                  'UPDATE contas SET saldo = saldo + ? WHERE id = ?',
+                  [change, conta_id],
+                  (updateErr) => {
+                    if (updateErr) {
+                      db.run('ROLLBACK');
+                      res.status(500).json({ error: updateErr.message });
+                      return resolve();
+                    }
+
+                    db.run('COMMIT', (commitErr) => {
+                      if (commitErr) {
+                        db.run('ROLLBACK');
+                        res.status(500).json({ error: commitErr.message });
+                      } else {
+                        res.json({ id: transId, message: 'Transaction added successfully' });
+                      }
+                      resolve();
+                    });
+                  }
+                );
+              } else {
+                // If it is a credit card, do NOT change card balance in the database!
                 db.run('COMMIT', (commitErr) => {
                   if (commitErr) {
                     db.run('ROLLBACK');
                     res.status(500).json({ error: commitErr.message });
                   } else {
-                    res.json({ id: transId, message: 'Transaction added successfully' });
+                    res.json({ id: transId, message: 'Credit card transaction recorded successfully (invoice assigned)' });
                   }
                   resolve();
                 });
               }
-            );
-          }
-        );
+            }
+          );
+        });
       });
     });
   });
@@ -318,28 +903,44 @@ app.delete('/api/transacoes/:id', async (req, res) => {
             return resolve();
           }
 
-          db.run('BEGIN TRANSACTION');
-
-          db.run('DELETE FROM transacoes WHERE id = ?', [id], (deleteErr) => {
-            if (deleteErr) {
-              db.run('ROLLBACK');
-              res.status(500).json({ error: deleteErr.message });
+          // Query the account info to check its type
+          db.get('SELECT tipo FROM contas WHERE id = ?', [tx.conta_id], (accErr, account) => {
+            if (accErr) {
+              res.status(500).json({ error: accErr.message });
               return resolve();
             }
 
-            // Reverse the balance impact on the account
-            const change = tx.tipo === 'receita' ? -tx.valor : tx.valor;
+            const isCreditCard = account && account.tipo === 'cartao_credito';
 
-            db.run(
-              'UPDATE contas SET saldo = saldo + ? WHERE id = ?',
-              [change, tx.conta_id],
-              (updateErr) => {
-                if (updateErr) {
-                  db.run('ROLLBACK');
-                  res.status(500).json({ error: updateErr.message });
-                  return resolve();
-                }
+            db.run('BEGIN TRANSACTION');
 
+            db.run('DELETE FROM transacoes WHERE id = ?', [id], (deleteErr) => {
+              if (deleteErr) {
+                db.run('ROLLBACK');
+                res.status(500).json({ error: deleteErr.message });
+                return resolve();
+              }
+
+              // Revert the balance impact on the account ONLY if it's NOT a credit card!
+              if (!isCreditCard) {
+                const change = tx.tipo === 'receita' ? -tx.valor : tx.valor;
+                db.run(
+                  'UPDATE contas SET saldo = saldo + ? WHERE id = ?',
+                  [change, tx.conta_id],
+                  (updateErr) => {
+                    if (updateErr) {
+                      db.run('ROLLBACK');
+                      res.status(500).json({ error: updateErr.message });
+                      return resolve();
+                    }
+                    finishDelete();
+                  }
+                );
+              } else {
+                finishDelete();
+              }
+
+              function finishDelete() {
                 // Check if this transaction was a loan installment payment/receipt
                 let loanName = null;
                 let isInstallment = false;
@@ -385,7 +986,7 @@ app.delete('/api/transacoes/:id', async (req, res) => {
                   });
                 }
               }
-            );
+            });
           });
         });
       });
@@ -416,49 +1017,99 @@ app.put('/api/transacoes/:id', async (req, res) => {
             return resolve();
           }
 
-          db.run('BEGIN TRANSACTION');
-
-          // 2. Revert old balance impact
-          const revertChange = oldTx.tipo === 'receita' ? -oldTx.valor : oldTx.valor;
-          db.run('UPDATE contas SET saldo = saldo + ? WHERE id = ?', [revertChange, oldTx.conta_id], (revertErr) => {
-            if (revertErr) {
-              db.run('ROLLBACK');
-              res.status(500).json({ error: revertErr.message });
+          // Fetch accounts info for both old account and new account to check types and closing date
+          db.all('SELECT id, tipo, dia_fechamento FROM contas WHERE id IN (?, ?)', [oldTx.conta_id, conta_id], (accsErr, accounts) => {
+            if (accsErr) {
+              res.status(500).json({ error: accsErr.message });
               return resolve();
             }
 
-            // 3. Apply new balance impact
-            const newChange = tipo === 'receita' ? valor : -valor;
-            db.run('UPDATE contas SET saldo = saldo + ? WHERE id = ?', [newChange, conta_id], (applyErr) => {
-              if (applyErr) {
-                db.run('ROLLBACK');
-                res.status(500).json({ error: applyErr.message });
-                return resolve();
-              }
+            const oldAcc = accounts.find(a => a.id === oldTx.conta_id);
+            const newAcc = accounts.find(a => a.id === parseInt(conta_id));
 
-              // 4. Update transaction row
-              const resolvedPaga = paga !== undefined ? parseInt(paga) : (fatura_mes_ano ? 0 : 1);
-              db.run(
-                'UPDATE transacoes SET valor = ?, tipo = ?, data = ?, categoria_id = ?, descricao = ?, conta_id = ?, tag = ?, fatura_mes_ano = ?, paga = ? WHERE id = ?',
-                [valor, tipo, data, categoria_id, descricao, conta_id, tag, fatura_mes_ano || null, resolvedPaga, id],
-                (updateErr) => {
-                  if (updateErr) {
+            const oldIsCredit = oldAcc && oldAcc.tipo === 'cartao_credito';
+            const newIsCredit = newAcc && newAcc.tipo === 'cartao_credito';
+
+            db.run('BEGIN TRANSACTION');
+
+            // 2. Revert old balance impact ONLY if it was NOT a credit card!
+            const revertStep = (callback) => {
+              if (!oldIsCredit) {
+                const revertChange = oldTx.tipo === 'receita' ? -oldTx.valor : oldTx.valor;
+                db.run('UPDATE contas SET saldo = saldo + ? WHERE id = ?', [revertChange, oldTx.conta_id], (revertErr) => {
+                  if (revertErr) {
                     db.run('ROLLBACK');
-                    res.status(500).json({ error: updateErr.message });
+                    res.status(500).json({ error: revertErr.message });
                     return resolve();
                   }
+                  callback();
+                });
+              } else {
+                callback();
+              }
+            };
 
-                  db.run('COMMIT', (commitErr) => {
-                    if (commitErr) {
+            revertStep(() => {
+              // 3. Apply new balance impact ONLY if it is NOT a credit card!
+              const applyStep = (callback) => {
+                if (!newIsCredit) {
+                  const newChange = tipo === 'receita' ? valor : -valor;
+                  db.run('UPDATE contas SET saldo = saldo + ? WHERE id = ?', [newChange, conta_id], (applyErr) => {
+                    if (applyErr) {
                       db.run('ROLLBACK');
-                      res.status(500).json({ error: commitErr.message });
-                    } else {
-                      res.json({ message: 'Transaction updated successfully' });
+                      res.status(500).json({ error: applyErr.message });
+                      return resolve();
                     }
-                    resolve();
+                    callback();
                   });
+                } else {
+                  callback();
                 }
-              );
+              };
+
+              applyStep(() => {
+                // Calculate next invoice month if it is a credit card and fatura_mes_ano is missing
+                let finalFaturaMesAno = fatura_mes_ano || null;
+                if (newIsCredit && !finalFaturaMesAno && data) {
+                  const [year, month, day] = data.split('-').map(Number);
+                  const diaFechamento = (newAcc && newAcc.dia_fechamento) || 15;
+                  let faturaMonth = month;
+                  let faturaYear = year;
+                  if (day > diaFechamento) {
+                    faturaMonth += 1;
+                    if (faturaMonth > 12) {
+                      faturaMonth = 1;
+                      faturaYear += 1;
+                    }
+                  }
+                  finalFaturaMesAno = `${faturaYear}-${String(faturaMonth).padStart(2, '0')}`;
+                }
+
+                const resolvedPaga = paga !== undefined ? parseInt(paga) : (newIsCredit ? 0 : 1);
+
+                // 4. Update transaction row
+                db.run(
+                  'UPDATE transacoes SET valor = ?, tipo = ?, data = ?, categoria_id = ?, descricao = ?, conta_id = ?, tag = ?, fatura_mes_ano = ?, paga = ? WHERE id = ?',
+                  [valor, tipo, data, categoria_id, descricao, conta_id, tag, finalFaturaMesAno, resolvedPaga, id],
+                  (updateErr) => {
+                    if (updateErr) {
+                      db.run('ROLLBACK');
+                      res.status(500).json({ error: updateErr.message });
+                      return resolve();
+                    }
+
+                    db.run('COMMIT', (commitErr) => {
+                      if (commitErr) {
+                        db.run('ROLLBACK');
+                        res.status(500).json({ error: commitErr.message });
+                      } else {
+                        res.json({ message: 'Transaction updated successfully' });
+                      }
+                      resolve();
+                    });
+                  }
+                );
+              });
             });
           });
         });
@@ -495,22 +1146,138 @@ app.post('/api/transacoes/:id/toggle-paga', async (req, res) => {
   });
 });
 
-// 3.2. Mark Card Invoice as Paid
+// 3.2. Mark Card Invoice as Paid (with bank reconciliation and automated payment logging)
 app.post('/api/transacoes/fatura/pagar', async (req, res) => {
-  const { conta_id, fatura_mes_ano } = req.body;
+  const { conta_id, fatura_mes_ano, pagar_com_conta_id } = req.body;
   if (!conta_id || !fatura_mes_ano) {
     return res.status(400).json({ error: 'conta_id and fatura_mes_ano are required' });
   }
+
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.serialize(() => {
+        db.run('BEGIN TRANSACTION');
+
+        // 1. Get the sum of all unpaid transactions for this card invoice
+        db.get(
+          "SELECT SUM(CASE WHEN tipo = 'despesa' THEN valor ELSE -valor END) as total FROM transacoes WHERE conta_id = ? AND fatura_mes_ano = ? AND paga = 0",
+          [parseInt(conta_id), fatura_mes_ano],
+          (err, row) => {
+            if (err) {
+              db.run('ROLLBACK');
+              res.status(500).json({ error: err.message });
+              return resolve();
+            }
+
+            const totalFatura = row.total || 0;
+
+            // 2. Mark transactions as paid
+            db.run(
+              'UPDATE transacoes SET paga = 1 WHERE conta_id = ? AND fatura_mes_ano = ?',
+              [parseInt(conta_id), fatura_mes_ano],
+              function (updateErr) {
+                if (updateErr) {
+                  db.run('ROLLBACK');
+                  res.status(500).json({ error: updateErr.message });
+                  return resolve();
+                }
+
+                const updatedRows = this.changes;
+
+                // 3. If pagar_com_conta_id is provided and totalFatura > 0, deduct from that account
+                if (pagar_com_conta_id && totalFatura > 0) {
+                  const pagarComContaIdInt = parseInt(pagar_com_conta_id);
+
+                  // Get credit card account name for the transaction description
+                  db.get('SELECT nome FROM contas WHERE id = ?', [parseInt(conta_id)], (cardErr, cardAcc) => {
+                    if (cardErr || !cardAcc) {
+                      db.run('ROLLBACK');
+                      res.status(500).json({ error: 'Credit card account not found' });
+                      return resolve();
+                    }
+
+                    const cardNome = cardAcc.nome;
+                    const dateStr = new Date().toISOString().split('T')[0];
+                    const [yr, mn] = fatura_mes_ano.split('-');
+                    const months = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+                    const faturaLabel = `${months[parseInt(mn, 10) - 1]}/${yr}`;
+                    const txDesc = `Pagamento Fatura ${cardNome} - Ref. ${faturaLabel}`;
+
+                    // Insert debit transaction on the payment account
+                    db.run(
+                      'INSERT INTO transacoes (valor, tipo, data, categoria_id, descricao, conta_id, tag, paga) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
+                      [totalFatura, 'despesa', dateStr, 8, txDesc, pagarComContaIdInt, 'Fatura'],
+                      (txErr) => {
+                        if (txErr) {
+                          db.run('ROLLBACK');
+                          res.status(500).json({ error: txErr.message });
+                          return resolve();
+                        }
+
+                        // Deduct from standard account balance
+                        db.run(
+                          'UPDATE contas SET saldo = saldo - ? WHERE id = ?',
+                          [totalFatura, pagarComContaIdInt],
+                          (balanceErr) => {
+                            if (balanceErr) {
+                              db.run('ROLLBACK');
+                              res.status(500).json({ error: balanceErr.message });
+                              return resolve();
+                            }
+
+                            db.run('COMMIT', (commitErr) => {
+                              if (commitErr) {
+                                db.run('ROLLBACK');
+                                res.status(500).json({ error: commitErr.message });
+                              } else {
+                                res.json({ 
+                                  message: 'Invoice transactions marked as paid and payment deducted from account successfully!', 
+                                  updatedRows,
+                                  totalFatura,
+                                  paymentRecorded: true
+                                });
+                              }
+                              resolve();
+                            });
+                          }
+                        );
+                      }
+                    );
+                  });
+                } else {
+                  // No payment account or invoice is empty, just commit
+                  db.run('COMMIT', (commitErr) => {
+                    if (commitErr) {
+                      db.run('ROLLBACK');
+                      res.status(500).json({ error: commitErr.message });
+                    } else {
+                      res.json({ message: 'Invoice transactions marked as paid successfully', updatedRows, paymentRecorded: false });
+                    }
+                    resolve();
+                  });
+                }
+              }
+            );
+          }
+        );
+      });
+    });
+  });
+});
+
+// 3.3. Mark all credit card transactions as paid (for loan consolidation)
+app.post('/api/transacoes/conta/:conta_id/pagar-todas', async (req, res) => {
+  const { conta_id } = req.params;
   queueWrite(() => {
     return new Promise((resolve) => {
       db.run(
-        'UPDATE transacoes SET paga = 1 WHERE conta_id = ? AND fatura_mes_ano = ?',
-        [parseInt(conta_id), fatura_mes_ano],
+        'UPDATE transacoes SET paga = 1 WHERE conta_id = ? AND paga = 0',
+        [parseInt(conta_id)],
         function (err) {
           if (err) {
             res.status(500).json({ error: err.message });
           } else {
-            res.json({ message: 'Invoice transactions marked as paid successfully', updatedRows: this.changes });
+            res.json({ message: 'All unpaid transactions for card marked as paid', updatedRows: this.changes });
           }
           resolve();
         }
@@ -820,12 +1587,12 @@ app.delete('/api/emprestimos/:id', async (req, res) => {
 
 // 6. Reset Database
 app.post('/api/categorias', async (req, res) => {
-  const { nome, icone, cor, keywords } = req.body;
+  const { nome, icone, cor, keywords, class_503020 } = req.body;
   if (!nome) return res.status(400).json({ error: 'Nome obrigatório' });
   try {
     const result = await dbRun(
-      'INSERT INTO categorias (nome, icone, cor, keywords) VALUES (?, ?, ?, ?)',
-      [nome, icone || 'HelpCircle', cor || '#adb5bd', keywords || '']
+      'INSERT INTO categorias (nome, icone, cor, keywords, class_503020) VALUES (?, ?, ?, ?, ?)',
+      [nome, icone || 'HelpCircle', cor || '#adb5bd', keywords || '', class_503020 || 'variavel']
     );
     res.status(201).json({ id: result.lastID });
   } catch (err) {
@@ -852,16 +1619,17 @@ app.post('/api/reset', async (req, res) => {
 
 // 7. Add Account/Card
 app.post('/api/contas', async (req, res) => {
-  const { nome, tipo, saldo, limite, cor, dia_fechamento } = req.body;
+  const { nome, tipo, saldo, limite, cor, dia_fechamento, moeda, cambio_manual } = req.body;
 
   if (!nome || !tipo) {
     return res.status(400).json({ error: 'Nome and tipo are required' });
   }
 
   try {
+    const parsedCambio = (cambio_manual !== undefined && cambio_manual !== null && cambio_manual !== '') ? parseFloat(cambio_manual) : null;
     const result = await dbRun(
-      'INSERT INTO contas (nome, tipo, saldo, limite, cor, dia_fechamento) VALUES (?, ?, ?, ?, ?, ?)',
-      [nome, tipo, parseFloat(saldo) || 0.0, parseFloat(limite) || 0.0, cor || '#ffffff', parseInt(dia_fechamento) || 15]
+      'INSERT INTO contas (nome, tipo, saldo, limite, cor, dia_fechamento, moeda, cambio_manual) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [nome, tipo, parseFloat(saldo) || 0.0, parseFloat(limite) || 0.0, cor || '#ffffff', parseInt(dia_fechamento) || 15, moeda || 'BRL', parsedCambio]
     );
     res.json({ id: result.lastID, message: 'Account added successfully' });
   } catch (err) {
@@ -872,16 +1640,17 @@ app.post('/api/contas', async (req, res) => {
 // 8. Update Account/Card
 app.put('/api/contas/:id', async (req, res) => {
   const { id } = req.params;
-  const { nome, tipo, saldo, limite, cor, dia_fechamento } = req.body;
+  const { nome, tipo, saldo, limite, cor, dia_fechamento, moeda, cambio_manual } = req.body;
 
   if (!nome || !tipo) {
     return res.status(400).json({ error: 'Nome and tipo are required' });
   }
 
   try {
+    const parsedCambio = (cambio_manual !== undefined && cambio_manual !== null && cambio_manual !== '') ? parseFloat(cambio_manual) : null;
     await dbRun(
-      'UPDATE contas SET nome = ?, tipo = ?, saldo = ?, limite = ?, cor = ?, dia_fechamento = ? WHERE id = ?',
-      [nome, tipo, parseFloat(saldo) || 0.0, parseFloat(limite) || 0.0, cor || '#ffffff', parseInt(dia_fechamento) || 15, id]
+      'UPDATE contas SET nome = ?, tipo = ?, saldo = ?, limite = ?, cor = ?, dia_fechamento = ?, moeda = ?, cambio_manual = ? WHERE id = ?',
+      [nome, tipo, parseFloat(saldo) || 0.0, parseFloat(limite) || 0.0, cor || '#ffffff', parseInt(dia_fechamento) || 15, moeda || 'BRL', parsedCambio, id]
     );
     res.json({ message: 'Account updated successfully' });
   } catch (err) {
@@ -1055,6 +1824,149 @@ app.delete('/api/contas/:id', async (req, res) => {
           });
         });
       });
+    });
+  });
+});
+
+// 11. Settings (Configuracoes) Endpoints
+app.put('/api/configuracoes', async (req, res) => {
+  const { chave, valor } = req.body;
+  if (!chave || valor === undefined) {
+    return res.status(400).json({ error: 'Chave and valor are required' });
+  }
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.run(
+        'INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES (?, ?)',
+        [chave, String(valor)],
+        function (err) {
+          if (err) {
+            res.status(500).json({ error: err.message });
+          } else {
+            res.json({ message: 'Configuracao salva com sucesso' });
+          }
+          resolve();
+        }
+      );
+    });
+  });
+});
+
+// 11.5. Currency Exchange Rates Endpoint
+app.get('/api/moedas/taxas', async (req, res) => {
+  try {
+    const response = await fetch('https://open.er-api.com/v6/latest/BRL');
+    if (!response.ok) throw new Error('API Error');
+    const data = await response.json();
+    if (data.result === 'success' && data.rates) {
+      const convertedRates = { BRL: 1.0 };
+      for (const [currency, rate] of Object.entries(data.rates)) {
+        if (rate > 0) {
+          convertedRates[currency] = parseFloat((1 / rate).toFixed(4));
+        }
+      }
+      return res.json({ rates: convertedRates, provider: 'open.er-api.com', timestamp: new Date() });
+    }
+    throw new Error('Invalid format');
+  } catch (err) {
+    console.log('Error fetching exchange rates, using fallback:', err.message);
+    const fallbackRates = {
+      BRL: 1.0,
+      USD: 5.25,
+      EUR: 5.70,
+      GBP: 6.65,
+      ARS: 0.006,
+      CLP: 0.0058,
+      UYU: 0.135
+    };
+    return res.json({ rates: fallbackRates, provider: 'fallback_cache', timestamp: new Date() });
+  }
+});
+
+// 12. Metas (Goals) Endpoints
+app.post('/api/metas', async (req, res) => {
+  const { nome, valor_alvo, valor_alocado, prazo, cor, descricao } = req.body;
+  if (!nome || valor_alvo === undefined) {
+    return res.status(400).json({ error: 'Nome and valor_alvo are required' });
+  }
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.run(
+        'INSERT INTO metas (nome, valor_alvo, valor_alocado, prazo, cor, descricao) VALUES (?, ?, ?, ?, ?, ?)',
+        [nome, parseFloat(valor_alvo), parseFloat(valor_alocado || 0), prazo, cor || '#3b82f6', descricao],
+        function (err) {
+          if (err) {
+            res.status(500).json({ error: err.message });
+          } else {
+            res.status(201).json({ id: this.lastID, nome, valor_alvo, valor_alocado });
+          }
+          resolve();
+        }
+      );
+    });
+  });
+});
+
+app.put('/api/metas/:id', async (req, res) => {
+  const { id } = req.params;
+  const { nome, valor_alvo, valor_alocado, prazo, cor, descricao } = req.body;
+  if (!nome || valor_alvo === undefined) {
+    return res.status(400).json({ error: 'Nome and valor_alvo are required' });
+  }
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.run(
+        'UPDATE metas SET nome = ?, valor_alvo = ?, valor_alocado = ?, prazo = ?, cor = ?, descricao = ? WHERE id = ?',
+        [nome, parseFloat(valor_alvo), parseFloat(valor_alocado || 0), prazo, cor, descricao, parseInt(id)],
+        function (err) {
+          if (err) {
+            res.status(500).json({ error: err.message });
+          } else {
+            res.json({ message: 'Meta atualizada com sucesso' });
+          }
+          resolve();
+        }
+      );
+    });
+  });
+});
+
+app.delete('/api/metas/:id', async (req, res) => {
+  const { id } = req.params;
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.run('DELETE FROM metas WHERE id = ?', [parseInt(id)], function (err) {
+        if (err) {
+          res.status(500).json({ error: err.message });
+        } else {
+          res.json({ message: 'Meta excluida com sucesso' });
+        }
+        resolve();
+      });
+    });
+  });
+});
+
+app.post('/api/metas/:id/alocar', async (req, res) => {
+  const { id } = req.params;
+  const { valor } = req.body; // positive to allocate, negative to retrieve
+  if (valor === undefined) {
+    return res.status(400).json({ error: 'Valor is required' });
+  }
+  queueWrite(() => {
+    return new Promise((resolve) => {
+      db.run(
+        'UPDATE metas SET valor_alocado = valor_alocado + ? WHERE id = ?',
+        [parseFloat(valor), parseInt(id)],
+        function (err) {
+          if (err) {
+            res.status(500).json({ error: err.message });
+          } else {
+            res.json({ message: 'Recursos alocados com sucesso' });
+          }
+          resolve();
+        }
+      );
     });
   });
 });
