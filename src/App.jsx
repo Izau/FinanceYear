@@ -199,6 +199,7 @@ export default function App() {
   const [instDesc, setInstDesc] = useState('');
   const [instQuantity, setInstQuantity] = useState(1);
   const [instSingleAmount, setInstSingleAmount] = useState(0);
+  const [selectedPendingIndexes, setSelectedPendingIndexes] = useState([]);
 
   // Account/Card Modal/Form state
   const [showAccountModal, setShowAccountModal] = useState(false);
@@ -3487,7 +3488,13 @@ export default function App() {
                                     setInstSingleAmount(computedInst);
                                     setInstQuantity(1);
                                     setInstAmount(computedInst.toFixed(2));
-                                    setInstDesc(loan.tipo === 'a_pagar' ? `Pagamento Parcela 1 do Empréstimo: ${loan.nome}` : `Recebimento Parcela 1 do Empréstimo: ${loan.nome}`);
+                                    
+                                    // Initialize selection of the first pending installment
+                                    const remainingCount = computedInst > 0 ? Math.max(1, Math.round(loan.valor / computedInst)) : 1;
+                                    const paidCount = loan.status === 'liquidado' ? loan.prazo_meses : (loan.prazo_meses - remainingCount);
+                                    setSelectedPendingIndexes([paidCount]);
+
+                                    setInstDesc(loan.tipo === 'a_pagar' ? `Pagamento Parcela ${paidCount + 1} do Empréstimo: ${loan.nome}` : `Recebimento Parcela ${paidCount + 1} do Empréstimo: ${loan.nome}`);
                                     setShowInstallmentModal(true);
                                   }} className="loan-btn-action" style={{ background: 'var(--accent)', color: 'white' }}>
                                     {loan.tipo === 'a_pagar' ? 'Lançar Pagamento' : 'Lançar Recebimento'}
@@ -3511,26 +3518,37 @@ export default function App() {
                             {advActiveScheduleId === loan.id && (
                               <div style={{ borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '12px', overflowX: 'auto' }}>
                                 <h5 style={{ margin: '0 0 10px 0', fontSize: '13px', color: 'white' }}>Planilha do Cronograma de Pagamentos</h5>
-                                <table style={{ width: '100%', fontSize: '11px', textAlign: 'left', borderCollapse: 'collapse' }}>
-                                  <thead>
-                                    <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.6)' }}>
-                                      <th style={{ padding: '6px' }}>Parcela</th>
-                                      <th style={{ padding: '6px' }}>Prestação</th>
-                                      <th style={{ padding: '6px' }}>Juros</th>
-                                      <th style={{ padding: '6px' }}>Amortização</th>
-                                      <th style={{ padding: '6px' }}>Saldo Devedor</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {schedule.map(row => (
-                                      <tr key={row.month} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}>
-                                        <td style={{ padding: '6px', fontWeight: 'bold' }}>{row.month} / {loan.prazo_meses}</td>
-                                        <td style={{ padding: '6px' }}>{formatCurrency(row.installment)}</td>
-                                        <td style={{ padding: '6px', color: 'var(--danger)' }}>{formatCurrency(row.interest)}</td>
-                                        <td style={{ padding: '6px', color: 'var(--success)' }}>{formatCurrency(row.amortization)}</td>
-                                        <td style={{ padding: '6px' }}>{formatCurrency(row.endingBalance)}</td>
-                                      </tr>
-                                    ))}
+                               <table style={{ width: '100%', fontSize: '11px', textAlign: 'left', borderCollapse: 'collapse' }}>
+                                   <thead>
+                                     <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.6)' }}>
+                                       <th style={{ padding: '6px' }}>Parcela</th>
+                                       <th style={{ padding: '6px' }}>Status</th>
+                                       <th style={{ padding: '6px' }}>Prestação</th>
+                                       <th style={{ padding: '6px' }}>Juros</th>
+                                       <th style={{ padding: '6px' }}>Amortização</th>
+                                       <th style={{ padding: '6px' }}>Saldo Devedor</th>
+                                     </tr>
+                                   </thead>
+                                   <tbody>
+                                     {schedule.map((row, idx) => {
+                                       const isPaid = loan.status === 'liquidado' || idx < (loan.prazo_meses - Math.max(1, Math.round(loan.valor / (row.installment || 1))));
+                                       return (
+                                         <tr key={row.month} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)', opacity: isPaid ? 0.5 : 1 }}>
+                                           <td style={{ padding: '6px', fontWeight: 'bold', textDecoration: isPaid ? 'line-through' : 'none' }}>{row.month} / {loan.prazo_meses}</td>
+                                           <td style={{ padding: '6px' }}>
+                                             {isPaid ? (
+                                               <span style={{ background: 'rgba(46, 204, 113, 0.2)', color: '#2ecc71', padding: '2px 6px', borderRadius: '4px', fontSize: '9px', fontWeight: '700', textTransform: 'uppercase' }}>Paga</span>
+                                             ) : (
+                                               <span style={{ background: 'rgba(241, 196, 15, 0.2)', color: '#f1c40f', padding: '2px 6px', borderRadius: '4px', fontSize: '9px', fontWeight: '700', textTransform: 'uppercase' }}>Pendente</span>
+                                             )}
+                                           </td>
+                                           <td style={{ padding: '6px', textDecoration: isPaid ? 'line-through' : 'none' }}>{formatCurrency(row.installment)}</td>
+                                           <td style={{ padding: '6px', color: 'var(--danger)', textDecoration: isPaid ? 'line-through' : 'none' }}>{formatCurrency(row.interest)}</td>
+                                           <td style={{ padding: '6px', color: 'var(--success)', textDecoration: isPaid ? 'line-through' : 'none' }}>{formatCurrency(row.amortization)}</td>
+                                           <td style={{ padding: '6px' }}>{formatCurrency(row.endingBalance)}</td>
+                                         </tr>
+                                       );
+                                     })}
                                   </tbody>
                                 </table>
 
@@ -4858,24 +4876,74 @@ export default function App() {
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Quantidade de Parcelas a Lançar</label>
-                  <select 
-                    className="select-control"
-                    value={instQuantity}
-                    onChange={e => {
-                      const qty = parseInt(e.target.value, 10);
-                      setInstQuantity(qty);
-                      setInstAmount((instSingleAmount * qty).toFixed(2));
-                      setInstDesc(selectedLoanForInstallment.tipo === 'a_pagar' 
-                        ? `Pagamento de ${qty} parcela(s) do Empréstimo: ${selectedLoanForInstallment.nome}` 
-                        : `Recebimento de ${qty} parcela(s) do Empréstimo: ${selectedLoanForInstallment.nome}`
-                      );
-                    }}
-                  >
-                    {Array.from({ length: instSingleAmount > 0 ? Math.max(1, Math.round(selectedLoanForInstallment.valor / instSingleAmount)) : 12 }, (_, i) => i + 1).map(num => (
-                      <option key={num} value={num}>{num} {num === 1 ? 'parcela' : 'parcelas'}</option>
-                    ))}
-                  </select>
+                  <label className="form-label" style={{ marginBottom: '8px', display: 'block' }}>Visualizar / Selecionar Parcelas a Lançar</label>
+                  <div style={{
+                    background: 'rgba(0, 0, 0, 0.2)',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(255,255,255,0.05)',
+                    maxHeight: '200px',
+                    overflowY: 'auto',
+                    padding: '10px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px'
+                  }}>
+                    {(() => {
+                      const remainingCount = instSingleAmount > 0 ? Math.max(1, Math.round(selectedLoanForInstallment.valor / instSingleAmount)) : 1;
+                      const paidCount = selectedLoanForInstallment.status === 'liquidado' ? selectedLoanForInstallment.prazo_meses : (selectedLoanForInstallment.prazo_meses - remainingCount);
+                      
+                      return Array.from({ length: selectedLoanForInstallment.prazo_meses || 1 }, (_, idx) => {
+                        const isPaid = idx < paidCount;
+                        const isSelected = selectedPendingIndexes.includes(idx);
+                        
+                        if (isPaid) {
+                          return (
+                            <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '6px 8px', background: 'rgba(46, 204, 113, 0.05)', borderRadius: '6px', border: '1px solid rgba(46, 204, 113, 0.1)' }}>
+                              <input type="checkbox" checked disabled style={{ accentColor: '#2ecc71', cursor: 'not-allowed', width: '15px', height: '15px' }} />
+                              <span style={{ textDecoration: 'line-through', fontSize: '12px', color: '#2ecc71', opacity: 0.8, fontWeight: 'bold' }}>
+                                Parcela {idx + 1} de {selectedLoanForInstallment.prazo_meses} - Paga ({formatCurrency(instSingleAmount)})
+                              </span>
+                            </div>
+                          );
+                        } else {
+                          return (
+                            <label key={idx} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '6px 8px', background: isSelected ? 'rgba(155, 89, 182, 0.1)' : 'rgba(255,255,255,0.02)', borderRadius: '6px', border: isSelected ? '1px solid rgba(155, 89, 182, 0.3)' : '1px solid rgba(255,255,255,0.04)', cursor: 'pointer', transition: 'all 0.2s' }}>
+                              <input 
+                                type="checkbox" 
+                                checked={isSelected}
+                                onChange={(e) => {
+                                  let newSelections = [];
+                                  if (e.target.checked) {
+                                    // Check all pending installments up to this index
+                                    for (let i = paidCount; i <= idx; i++) {
+                                      newSelections.push(i);
+                                    }
+                                  } else {
+                                    // Uncheck all pending installments from this index onwards
+                                    for (let i = paidCount; i < idx; i++) {
+                                      newSelections.push(i);
+                                    }
+                                  }
+                                  setSelectedPendingIndexes(newSelections);
+                                  const qty = newSelections.length;
+                                  setInstQuantity(qty);
+                                  setInstAmount((instSingleAmount * qty).toFixed(2));
+                                  setInstDesc(selectedLoanForInstallment.tipo === 'a_pagar' 
+                                    ? `Pagamento de ${qty} parcela(s) do Empréstimo: ${selectedLoanForInstallment.nome}` 
+                                    : `Recebimento de ${qty} parcela(s) do Empréstimo: ${selectedLoanForInstallment.nome}`
+                                  );
+                                }}
+                                style={{ accentColor: 'var(--accent)', cursor: 'pointer', width: '15px', height: '15px' }}
+                              />
+                              <span style={{ fontSize: '12px', color: isSelected ? 'white' : 'rgba(255,255,255,0.7)', fontWeight: isSelected ? 'bold' : 'normal' }}>
+                                Parcela {idx + 1} de {selectedLoanForInstallment.prazo_meses} - Pendente ({formatCurrency(instSingleAmount)})
+                              </span>
+                            </label>
+                          );
+                        }
+                      });
+                    })()}
+                  </div>
                 </div>
 
                 <div className="form-group">
